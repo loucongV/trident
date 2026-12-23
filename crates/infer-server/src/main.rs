@@ -112,9 +112,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = grpc_shutdown_rx.wait_for(|&v| v).await;
         });
 
-    let http_fut = axum::serve(http_listener, http_router).with_graceful_shutdown(async move {
-        let _ = http_shutdown_rx.wait_for(|&v| v).await;
-    });
+    // 开启 TCP_NODELAY，避免 HTTP/1.1 Keep-Alive 小包推理响应触发 40ms Nagle 延迟
+    let http_fut = axum::serve(http_listener, http_router)
+        .tcp_nodelay(true)
+        .with_graceful_shutdown(async move {
+            let _ = http_shutdown_rx.wait_for(|&v| v).await;
+        });
 
     let (grpc_res, http_res) = tokio::join!(grpc_fut, http_fut);
     signal_task.abort();
