@@ -1,0 +1,113 @@
+# Trident 昇腾 310P3 共享推理池部署清单（兼容 ARM64 鲲鹏与 x86_64 节点）
+# 使用前替换镜像地址与模型存储卷（PVC / HostPath）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trident-infer-server
+  labels:
+    app: trident-infer-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trident-infer-server
+  template:
+    metadata:
+      labels:
+        app: trident-infer-server
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: trident
+          image: ghcr.io/loucongv/trident:0.1.0-cann9.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+            - name: grpc
+              containerPort: 8001
+              protocol: TCP
+          env:
+            - name: TRIDENT_MODEL_REPOSITORY
+              value: /models
+            - name: TRIDENT_HTTP_ADDR
+              value: 0.0.0.0:8000
+            - name: TRIDENT_GRPC_ADDR
+              value: 0.0.0.0:8001
+            - name: TRIDENT_RELOAD_STRATEGY
+              value: drain-then-load
+            - name: TRIDENT_GRACEFUL_TIMEOUT_SECS
+              value: "30"
+            - name: RUST_LOG
+              value: info
+          resources:
+            limits:
+              # 按实际 Ascend Device Plugin / HAMi 资源名调整：
+              # - 整卡模式（推荐，支持 MaxViT 等复杂算子模型及多业务同卡混部）：huawei.com/Ascend310P: "1"
+              # - 若使用 HAMi 切分卡（vNPU），请先用 trident-probe-om 实测目标 .om 是否受切分模板支持
+              huawei.com/Ascend310P: "1"
+              cpu: "8"
+              memory: "16Gi"
+            requests:
+              huawei.com/Ascend310P: "1"
+              cpu: "2"
+              memory: "4Gi"
+          startupProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            # 覆盖多模型 .om 冷启动窗口（最多等待 5s * 24 = 120s），避免被 livenessProbe 误杀
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /v2/health/live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: model-repo
+              mountPath: /models
+              readOnly: true
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: model-repo
+          hostPath:
+            path: /data/trident/model_repository
+            type: Directory
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trident-infer-server
+  labels:
+    app: trident-infer-server
+spec:
+  type: ClusterIP
+  selector:
+    app: trident-infer-server
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+    - name: grpc
+      port: 8001
+      targetPort: grpc

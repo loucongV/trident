@@ -1,0 +1,18 @@
+# Rust build artifacts
+/target
+**/target
+
+# IDE & editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Local temporary test outputs
+*.log
+*.profraw

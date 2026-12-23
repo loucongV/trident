@@ -1,0 +1,164 @@
+mod config;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::Parser;
+use infer_backend_mock::MockBackend;
+use infer_config::LoadConfigOptions;
+use infer_core::{ExecutionBackend, MetricsRegistry};
+use infer_protocol::{
+    build_grpc_service, build_http_router, HttpAppState, ShmRegistry, TritonGrpcService,
+};
+use infer_registry::ModelRegistry;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tonic::transport::Server;
+use tracing::{error, info};
+
+use crate::config::ServerConfig;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    init_tracing();
+
+    let cfg = ServerConfig::parse();
+    let graceful_timeout = Duration::from_secs(cfg.graceful_timeout_secs);
+
+    info!(
+        grpc_addr = %cfg.grpc_addr,
+        http_addr = %cfg.http_addr,
+        model_repository = %cfg.model_repository.display(),
+        max_grpc_message_bytes = cfg.max_grpc_message_bytes,
+        reload_strategy = ?cfg.reload_strategy,
+        strict_config = cfg.strict_config,
+        "starting trident"
+    );
+
+    let metrics = Arc::new(MetricsRegistry::new());
+    let shm = Arc::new(ShmRegistry::new(Some(Arc::clone(&metrics))));
+    let backends = build_backends();
+    let registry = Arc::new(ModelRegistry::load_repository_with_options(
+        &cfg.model_repository,
+        backends,
+        LoadConfigOptions {
+            strict_config: cfg.strict_config,
+        },
+        cfg.reload_strategy.into(),
+        graceful_timeout,
+        Arc::clone(&metrics),
+    )?);
+
+    let shutting_down = Arc::new(AtomicBool::new(false));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // 绑定 HTTP 监听器（提前绑定确保端口冲突在启动阶段立刻失败）
+    let http_listener = TcpListener::bind(cfg.http_addr).await?;
+    let http_router = build_http_router(
+        HttpAppState {
+            registry: Arc::clone(&registry),
+            shm: Arc::clone(&shm),
+            server_name: "trident".to_string(),
+            server_version: env!("CARGO_PKG_VERSION").to_string(),
+            shutting_down: Arc::clone(&shutting_down),
+        },
+        cfg.max_grpc_message_bytes,
+    );
+
+    let grpc_service = TritonGrpcService::new(
+        Arc::clone(&registry),
+        Arc::clone(&shm),
+        "trident",
+        env!("CARGO_PKG_VERSION"),
+        Arc::clone(&shutting_down),
+    );
+
+    let mut grpc_shutdown_rx = shutdown_rx.clone();
+    let mut http_shutdown_rx = shutdown_rx;
+
+    // 统一监听 SIGTERM / Ctrl-C，收到后立刻标记 unready 摘流并广播给 gRPC + HTTP 服务端
+    let signal_flag = Arc::clone(&shutting_down);
+    let signal_task = tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        info!("received shutdown signal, marking server unready and draining");
+        signal_flag.store(true, Ordering::Release);
+        let _ = shutdown_tx.send(true);
+    });
+
+    info!(
+        grpc_addr = %cfg.grpc_addr,
+        http_addr = %cfg.http_addr,
+        "Trident v2 gRPC + HTTP/Metrics servers listening"
+    );
+
+    let grpc_fut = Server::builder()
+        .add_service(build_grpc_service(grpc_service, cfg.max_grpc_message_bytes))
+        .serve_with_shutdown(cfg.grpc_addr, async move {
+            let _ = grpc_shutdown_rx.wait_for(|&v| v).await;
+        });
+
+    let http_fut = axum::serve(http_listener, http_router).with_graceful_shutdown(async move {
+        let _ = http_shutdown_rx.wait_for(|&v| v).await;
+    });
+
+    let (grpc_res, http_res) = tokio::join!(grpc_fut, http_fut);
+    signal_task.abort();
+
+    if let Err(err) = grpc_res {
+        error!(error = %err, "gRPC server exited with error");
+    }
+    if let Err(err) = http_res {
+        error!(error = %err, "HTTP server exited with error");
+    }
+
+    registry.shutdown_all(graceful_timeout).await;
+    let _ = shm.unregister("");
+    info!("trident exited cleanly");
+    Ok(())
+}
+
+fn build_backends() -> HashMap<String, Arc<dyn ExecutionBackend>> {
+    let mut map: HashMap<String, Arc<dyn ExecutionBackend>> = HashMap::new();
+    map.insert("mock".to_string(), Arc::new(MockBackend::new()));
+    // 昇腾后端采用运行期 dlopen("libascendcl.so") 懒加载，仅在存在 backend="ascend" 模型时初始化
+    map.insert(
+        "ascend".to_string(),
+        Arc::new(infer_backend_ascend::AscendBackend::new()),
+    );
+    map
+}
+
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .init();
+}
+
+async fn wait_for_shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}

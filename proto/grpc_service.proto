@@ -1,0 +1,289 @@
+syntax = "proto3";
+
+package inference;
+
+// Triton / KServe v2 gRPC Inference Service (Phase 1 + Phase 2 wire-compatible)
+service GRPCInferenceService {
+  rpc ServerLive(ServerLiveRequest) returns (ServerLiveResponse) {}
+  rpc ServerReady(ServerReadyRequest) returns (ServerReadyResponse) {}
+  rpc ModelReady(ModelReadyRequest) returns (ModelReadyResponse) {}
+  rpc ServerMetadata(ServerMetadataRequest) returns (ServerMetadataResponse) {}
+  rpc ModelMetadata(ModelMetadataRequest) returns (ModelMetadataResponse) {}
+  rpc ModelInfer(ModelInferRequest) returns (ModelInferResponse) {}
+  rpc ModelConfig(ModelConfigRequest) returns (ModelConfigResponse) {}
+
+  // Phase 2: Repository control (hot load / unload / index)
+  rpc RepositoryIndex(RepositoryIndexRequest) returns (RepositoryIndexResponse) {}
+  rpc RepositoryModelLoad(RepositoryModelLoadRequest) returns (RepositoryModelLoadResponse) {}
+  rpc RepositoryModelUnload(RepositoryModelUnloadRequest) returns (RepositoryModelUnloadResponse) {}
+
+  // Phase 2: POSIX System Shared Memory
+  rpc SystemSharedMemoryStatus(SystemSharedMemoryStatusRequest) returns (SystemSharedMemoryStatusResponse) {}
+  rpc SystemSharedMemoryRegister(SystemSharedMemoryRegisterRequest) returns (SystemSharedMemoryRegisterResponse) {}
+  rpc SystemSharedMemoryUnregister(SystemSharedMemoryUnregisterRequest) returns (SystemSharedMemoryUnregisterResponse) {}
+}
+
+message ServerLiveRequest {}
+
+message ServerLiveResponse {
+  bool live = 1;
+}
+
+message ServerReadyRequest {}
+
+message ServerReadyResponse {
+  bool ready = 1;
+}
+
+message ModelReadyRequest {
+  string name = 1;
+  string version = 2;
+}
+
+message ModelReadyResponse {
+  bool ready = 1;
+}
+
+message ServerMetadataRequest {}
+
+message ServerMetadataResponse {
+  string name = 1;
+  string version = 2;
+  repeated string extensions = 3;
+}
+
+message ModelMetadataRequest {
+  string name = 1;
+  string version = 2;
+}
+
+message ModelMetadataResponse {
+  message TensorMetadata {
+    string name = 1;
+    string datatype = 2;
+    repeated int64 shape = 3;
+  }
+
+  string name = 1;
+  repeated string versions = 2;
+  string platform = 3;
+  repeated TensorMetadata inputs = 4;
+  repeated TensorMetadata outputs = 5;
+}
+
+message InferParameter {
+  oneof parameter_choice {
+    bool bool_param = 1;
+    int64 int64_param = 2;
+    string string_param = 3;
+    double double_param = 4;
+    uint64 uint64_param = 5;
+  }
+}
+
+message InferTensorContents {
+  repeated bool bool_contents = 1;
+  repeated int32 int_contents = 2;
+  repeated int64 int64_contents = 3;
+  repeated uint32 uint_contents = 4;
+  repeated uint64 uint64_contents = 5;
+  repeated float fp32_contents = 6;
+  repeated double fp64_contents = 7;
+  repeated bytes bytes_contents = 8;
+}
+
+message ModelInferRequest {
+  message InferInputTensor {
+    string name = 1;
+    string datatype = 2;
+    repeated int64 shape = 3;
+    map<string, InferParameter> parameters = 4;
+    InferTensorContents contents = 5;
+  }
+
+  message InferRequestedOutputTensor {
+    string name = 1;
+    map<string, InferParameter> parameters = 2;
+  }
+
+  string model_name = 1;
+  string model_version = 2;
+  string id = 3;
+  map<string, InferParameter> parameters = 4;
+  repeated InferInputTensor inputs = 5;
+  repeated InferRequestedOutputTensor outputs = 6;
+  repeated bytes raw_input_contents = 7;
+}
+
+message ModelInferResponse {
+  message InferOutputTensor {
+    string name = 1;
+    string datatype = 2;
+    repeated int64 shape = 3;
+    map<string, InferParameter> parameters = 4;
+    InferTensorContents contents = 5;
+  }
+
+  string model_name = 1;
+  string model_version = 2;
+  string id = 3;
+  map<string, InferParameter> parameters = 4;
+  repeated InferOutputTensor outputs = 5;
+  repeated bytes raw_output_contents = 6;
+}
+
+message ModelConfigRequest {
+  string name = 1;
+  string version = 2;
+}
+
+message ModelConfigResponse {
+  ModelConfig config = 1;
+}
+
+// Field numbers strictly aligned with NVIDIA Triton model_config.proto
+enum DataType {
+  TYPE_INVALID = 0;
+  TYPE_BOOL = 1;
+  TYPE_UINT8 = 2;
+  TYPE_UINT16 = 3;
+  TYPE_UINT32 = 4;
+  TYPE_UINT64 = 5;
+  TYPE_INT8 = 6;
+  TYPE_INT16 = 7;
+  TYPE_INT32 = 8;
+  TYPE_INT64 = 9;
+  TYPE_FP16 = 10;
+  TYPE_FP32 = 11;
+  TYPE_FP64 = 12;
+  TYPE_STRING = 13;
+  TYPE_BF16 = 14;
+}
+
+message ModelInput {
+  enum Format {
+    FORMAT_NONE = 0;
+    FORMAT_NHWC = 1;
+    FORMAT_NCHW = 2;
+  }
+
+  string name = 1;
+  DataType data_type = 2;
+  Format format = 3;
+  repeated int64 dims = 4;
+}
+
+message ModelOutput {
+  string name = 1;
+  DataType data_type = 2;
+  repeated int64 dims = 3;
+}
+
+message ModelDynamicBatching {
+  repeated int32 preferred_batch_size = 1;
+  uint64 max_queue_delay_microseconds = 2;
+}
+
+message ModelInstanceGroup {
+  enum Kind {
+    KIND_AUTO = 0;
+    KIND_GPU = 1;
+    KIND_CPU = 2;
+    KIND_MODEL = 3;
+  }
+
+  string name = 1;
+  int32 count = 2;
+  repeated int32 gpus = 3;
+  Kind kind = 4;
+}
+
+message ModelParameter {
+  string string_value = 1;
+}
+
+message ModelConfig {
+  string name = 1;
+  string platform = 2;
+  int32 max_batch_size = 4;
+  repeated ModelInput input = 5;
+  repeated ModelOutput output = 6;
+  repeated ModelInstanceGroup instance_group = 7;
+  string default_model_filename = 8;
+  ModelDynamicBatching dynamic_batching = 11;
+  map<string, ModelParameter> parameters = 14;
+  string backend = 17;
+}
+
+// Phase 2 Repository Control messages (field numbers aligned with NVIDIA Triton)
+message RepositoryIndexRequest {
+  string repository_name = 1;
+  bool ready = 2;
+}
+
+message RepositoryIndexResponse {
+  message ModelIndex {
+    string name = 1;
+    string version = 2;
+    string state = 3;
+    string reason = 4;
+  }
+
+  repeated ModelIndex models = 1;
+}
+
+message ModelRepositoryParameter {
+  oneof parameter_choice {
+    bool bool_param = 1;
+    int64 int64_param = 2;
+    string string_param = 3;
+    bytes bytes_param = 4;
+  }
+}
+
+message RepositoryModelLoadRequest {
+  string repository_name = 1;
+  string model_name = 2;
+  map<string, ModelRepositoryParameter> parameters = 3;
+}
+
+message RepositoryModelLoadResponse {}
+
+message RepositoryModelUnloadRequest {
+  string repository_name = 1;
+  string model_name = 2;
+  map<string, ModelRepositoryParameter> parameters = 3;
+}
+
+message RepositoryModelUnloadResponse {}
+
+// Phase 2 System Shared Memory messages (field numbers aligned with NVIDIA Triton)
+message SystemSharedMemoryStatusRequest {
+  string name = 1;
+}
+
+message SystemSharedMemoryStatusResponse {
+  message RegionStatus {
+    string name = 1;
+    string key = 2;
+    uint64 offset = 3;
+    uint64 byte_size = 4;
+  }
+
+  map<string, RegionStatus> regions = 1;
+}
+
+message SystemSharedMemoryRegisterRequest {
+  string name = 1;
+  string key = 2;
+  uint64 offset = 3;
+  uint64 byte_size = 4;
+}
+
+message SystemSharedMemoryRegisterResponse {}
+
+message SystemSharedMemoryUnregisterRequest {
+  string name = 1;
+}
+
+message SystemSharedMemoryUnregisterResponse {}

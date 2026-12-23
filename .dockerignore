@@ -1,0 +1,10 @@
+target
+**/target
+.git
+.gitignore
+docs/
+deploy/
+scripts/
+*.om
+**/*.rs.bk
+.DS_Store

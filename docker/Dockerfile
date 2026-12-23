@@ -1,0 +1,111 @@
+# syntax=docker/dockerfile:1.7
+# Trident 双架构（linux/amd64 + linux/arm64）零 QEMU 交叉编译 Dockerfile
+#
+# 特性：
+# - Builder 固定在宿主机原生架构（$BUILDPLATFORM）交叉编译目标架构二进制，无需 QEMU 模拟；
+# - Runtime 阶段零 RUN 指令（COPY --chmod=755），无 QEMU 环境下也可直接出 linux/amd64 + linux/arm64 双架构镜像；
+# - infer-backend-ascend 采用运行期 dlopen("libascendcl.so") 懒加载，编译期零 CANN 依赖；
+# - Builder 基于 Debian 11 (glibc 2.31)，产物向前兼容 openEuler 24.03 / Ubuntu 22.04 / 麒麟 V10；
+# - 提供两个构建目标：
+#     --target ascend (默认): 基于华为官方 CANN 9.0.0 310P 双架构镜像
+#     --target slim         : 极简无 CANN 镜像（~35MB，用于 Mock 开发联调或挂载宿主机 CANN）
+
+ARG BUILDER_IMAGE=rust:1-bullseye
+# 华为官方 CANN 9.0.0 310P 多架构镜像（国内 SWR 镜像源，自动适配 linux/amd64 & linux/arm64）
+ARG CANN_BASE_IMAGE=swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-310p-openeuler24.03-py3.11
+ARG SLIM_BASE_IMAGE=debian:bullseye-slim
+
+# ==================== Stage 1: 原生宿主机交叉编译 Rust 二进制 ====================
+FROM --platform=$BUILDPLATFORM ${BUILDER_IMAGE} AS builder
+ARG BUILDARCH
+ARG TARGETARCH
+ARG CARGO_MIRROR_URL=""
+WORKDIR /src
+
+# 仅在跨架构编译时安装对应交叉链接器与 Rust target（零 QEMU 模拟，编译速度提升 10x+）
+RUN set -eux; \
+    if [ "${BUILDARCH}" != "${TARGETARCH}" ]; then \
+      apt-get update; \
+      case "${TARGETARCH}" in \
+        arm64) \
+          apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
+          rustup target add aarch64-unknown-linux-gnu; \
+          ;; \
+        amd64) \
+          apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross; \
+          rustup target add x86_64-unknown-linux-gnu; \
+          ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+      esac; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
+
+RUN if [ -n "${CARGO_MIRROR_URL}" ]; then \
+      mkdir -p /usr/local/cargo && \
+      printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n' "${CARGO_MIRROR_URL}" > /usr/local/cargo/config.toml; \
+    fi
+
+COPY Cargo.toml Cargo.lock ./
+COPY proto ./proto
+COPY crates ./crates
+
+# 按 TARGETARCH 独立缓存目录，支持 amd64 & arm64 并发构建不抢锁
+RUN --mount=type=cache,id=trident-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=trident-target-${TARGETARCH},target=/src/target \
+    set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) \
+        RUST_TARGET="x86_64-unknown-linux-gnu"; \
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc; \
+        ;; \
+      arm64) \
+        RUST_TARGET="aarch64-unknown-linux-gnu"; \
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc; \
+        ;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    if [ "${BUILDARCH}" = "${TARGETARCH}" ]; then \
+      cargo build --release -p infer-server; \
+      cargo build --release -p infer-backend-ascend --example probe_om; \
+      cp target/release/trident /usr/local/bin/trident; \
+      cp target/release/examples/probe_om /usr/local/bin/trident-probe-om; \
+    else \
+      cargo build --release --target "${RUST_TARGET}" -p infer-server; \
+      cargo build --release --target "${RUST_TARGET}" -p infer-backend-ascend --example probe_om; \
+      cp "target/${RUST_TARGET}/release/trident" /usr/local/bin/trident; \
+      cp "target/${RUST_TARGET}/release/examples/probe_om" /usr/local/bin/trident-probe-om; \
+    fi
+
+# ==================== Stage 2a: 极简无 CANN 镜像（开发/CI/Mock） ====================
+FROM ${SLIM_BASE_IMAGE} AS slim
+WORKDIR /app
+
+COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
+COPY --from=builder /usr/local/bin/trident-probe-om /usr/local/bin/trident-probe-om
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
+
+ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
+    TRIDENT_GRPC_ADDR=0.0.0.0:8001 \
+    TRIDENT_MODEL_REPOSITORY=/models \
+    TRIDENT_RELOAD_STRATEGY=drain-then-load \
+    RUST_LOG=info
+
+EXPOSE 8000 8001
+ENTRYPOINT ["/usr/local/bin/trident-entrypoint.sh"]
+
+# ==================== Stage 2b: 官方 CANN 9.0.0 昇腾生产镜像（默认） ====================
+FROM ${CANN_BASE_IMAGE} AS ascend
+WORKDIR /app
+
+COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
+COPY --from=builder /usr/local/bin/trident-probe-om /usr/local/bin/trident-probe-om
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
+
+ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
+    TRIDENT_GRPC_ADDR=0.0.0.0:8001 \
+    TRIDENT_MODEL_REPOSITORY=/models \
+    TRIDENT_RELOAD_STRATEGY=drain-then-load \
+    RUST_LOG=info
+
+EXPOSE 8000 8001
+ENTRYPOINT ["/usr/local/bin/trident-entrypoint.sh"]

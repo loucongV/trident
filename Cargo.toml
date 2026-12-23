@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/infer-core",
+    "crates/infer-config",
+    "crates/infer-scheduler",
+    "crates/infer-registry",
+    "crates/infer-protocol",
+    "crates/infer-backend-mock",
+    "crates/infer-backend-ascend",
+    "crates/infer-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+axum = "0.7"
+bytes = "1.7"
+clap = { version = "4.5", features = ["derive", "env"] }
+crossbeam-channel = "0.5"
+libc = "0.2"
+parking_lot = "0.12"
+prost = "0.13"
+protoc-bin-vendored = "3.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.13"
+thiserror = "2.0"
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+tonic = "0.12"
+tonic-build = "0.12"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+infer-core = { path = "crates/infer-core" }
+infer-config = { path = "crates/infer-config" }
+infer-scheduler = { path = "crates/infer-scheduler" }
+infer-registry = { path = "crates/infer-registry" }
+infer-protocol = { path = "crates/infer-protocol" }
+infer-backend-mock = { path = "crates/infer-backend-mock" }
+infer-backend-ascend = { path = "crates/infer-backend-ascend" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

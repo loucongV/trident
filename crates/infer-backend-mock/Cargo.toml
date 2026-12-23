@@ -1,0 +1,10 @@
+[package]
+name = "infer-backend-mock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+infer-core.workspace = true
+tracing.workspace = true
