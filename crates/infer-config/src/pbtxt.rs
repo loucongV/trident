@@ -119,6 +119,7 @@ pub fn parse_model_config_pbtxt(
     let default_model_filename = default_model_filename.unwrap_or_else(|| {
         match resolved_backend.as_str() {
             "tensorrt" | "trt" | "tensorrt_plan" => "model.plan".to_string(),
+            "onnxruntime" | "ort" | "onnxruntime_onnx" => "model.onnx".to_string(),
             _ => "model.om".to_string(),
         }
     });
@@ -695,5 +696,20 @@ mod tests {
         let cfg = parse_model_config_pbtxt(raw, true).unwrap();
         assert_eq!(cfg.backend, "tensorrt_plan");
         assert_eq!(cfg.default_model_filename, "model.plan");
+    }
+
+    #[test]
+    fn onnxruntime_platform_defaults_to_model_onnx_filename() {
+        let raw = r#"
+        name: "face_detect_onnx"
+        platform: "onnxruntime_onnx"
+        max_batch_size: 8
+        input [ { name: "input", data_type: TYPE_FP32, dims: [ 3, 224, 224 ] } ]
+        output [ { name: "output", data_type: TYPE_FP32, dims: [ 2048 ] } ]
+        "#;
+
+        let cfg = parse_model_config_pbtxt(raw, true).unwrap();
+        assert_eq!(cfg.backend, "onnxruntime_onnx");
+        assert_eq!(cfg.default_model_filename, "model.onnx");
     }
 }

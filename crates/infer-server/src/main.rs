@@ -54,8 +54,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutting_down = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    // 绑定 HTTP 监听器（提前绑定确保端口冲突在启动阶段立刻失败）
-    let http_listener = TcpListener::bind(cfg.http_addr).await?;
+    // 绑定 HTTP 监听器（若端口冲突，先等待模型工作线程优雅退出再返回错误，避免底层 C++ 运行时析构竞争）
+    let http_listener = match TcpListener::bind(cfg.http_addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            registry.shutdown_all(graceful_timeout).await;
+            return Err(err.into());
+        }
+    };
     let http_router = build_http_router(
         HttpAppState {
             registry: Arc::clone(&registry),
@@ -139,6 +145,11 @@ fn build_backends() -> HashMap<String, Arc<dyn ExecutionBackend>> {
     map.insert("tensorrt".to_string(), Arc::clone(&trt));
     map.insert("trt".to_string(), Arc::clone(&trt));
     map.insert("tensorrt_plan".to_string(), trt);
+    // ONNX Runtime 后端采用运行期 dlopen("libonnxruntime.so") 懒加载（纯 C API，覆盖 CUDA/TRT/ROCm/MIGraphX/CANN/OpenVINO/CPU/Custom EP）
+    let ort: Arc<dyn ExecutionBackend> = Arc::new(infer_backend_ort::OrtBackend::new());
+    map.insert("onnxruntime".to_string(), Arc::clone(&ort));
+    map.insert("ort".to_string(), Arc::clone(&ort));
+    map.insert("onnxruntime_onnx".to_string(), ort);
     map
 }
 

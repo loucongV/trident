@@ -126,9 +126,9 @@ CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 | 字段 / 参数 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `name` | 否 | 目录名 | 若填写则必须与模型目录名完全一致 |
-| `backend` | 否 | `"ascend"` | 支持 `"ascend"`、`"tensorrt"`（兼容 `"trt"` / `platform: "tensorrt_plan"`）、`"mock"` |
+| `backend` | 否 | `"ascend"` | 支持 `"ascend"`、`"tensorrt"`（兼容 `"trt"` / `platform: "tensorrt_plan"`）、`"onnxruntime"`（兼容 `"ort"` / `platform: "onnxruntime_onnx"`）、`"mock"` |
 | `max_batch_size` | 否 | `0` | `0` 表示无 batch 维度模型（`dims` 写完整 shape）；`>= 1` 表示第 0 维为 batch（`dims` 不含 batch 维） |
-| `default_model_filename` | 否 | `"model.om"` / `"model.plan"` | 按后端自动选择默认权重文件名（Ascend 默认 `model.om`，TensorRT 默认 `model.plan`） |
+| `default_model_filename` | 否 | `"model.om"` / `"model.plan"` / `"model.onnx"` | 按后端自动选择默认权重文件名（Ascend 默认 `model.om`，TensorRT 默认 `model.plan`，ONNX Runtime 默认 `model.onnx`） |
 | `input` / `output` | Ascend 可选，Mock 必填 | — | 声明 `name`、`data_type`（`TYPE_FP32`/`TYPE_FP16`/`TYPE_UINT8`/`TYPE_INT8`/`TYPE_INT16`/`TYPE_INT32`/`TYPE_INT64`/`TYPE_FP64`/`TYPE_BOOL`）、`dims` |
 | `dynamic_batching` | 否 | 关闭 | 仅 `max_batch_size >= 1` 时允许开启；包含 `preferred_batch_size` 与 `max_queue_delay_microseconds` |
 | `instance_group` | 否 | `count=1, gpus=[0]` | `kind`（`KIND_GPU`/`KIND_CPU`/`KIND_AUTO`）、`count`（每卡实例数）、`gpus`（逻辑设备 ID 列表） |
@@ -138,6 +138,12 @@ CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 | `parameters["eager_dispatch_when_idle"]` | 否 | `"false"` | 设为 `"true"` 时，存在空闲 Worker 且队列为空则跳过 `max_queue_delay_microseconds` 立即发射，优化低并发首包延迟 |
 | `parameters["enable_cuda_graph"]` | 否 | `"false"` | 仅 `tensorrt` 后端有效：设为 `"true"` 时按 `(slot, shape)` 自动捕获并回放 CUDA Graph，显著降低轻模型 CPU 发射开销 |
 | `parameters["trt_profile_index"]` | 否 | `"0"` | 仅 `tensorrt` 后端有效：指定使用的 Optimization Profile 索引（默认 `0`） |
+| `parameters["execution_provider"]` | 否 | 按 `instance_group.kind` 推导 | 仅 `onnxruntime` 后端有效：`cpu` / `cuda` / `tensorrt` / `rocm` / `migraphx` / `cann` / `openvino` / `custom:<ProviderName>`（`KIND_GPU` 默认 `cuda`，`KIND_CPU` 默认 `cpu`） |
+| `parameters["ort_opt_level"]` | 否 | `"all"` | 仅 `onnxruntime` 后端有效：图优化等级 `disable` / `basic` / `extended` / `all` |
+| `parameters["ort_intra_op_threads"]` / `ort_inter_op_threads` | 否 | `1` / `1` | 仅 `onnxruntime` 后端有效：Session 算子内/算子间线程数（GPU 场景默认 1，避免多实例抢核） |
+| `parameters["ort_use_iobinding"]` | 否 | GPU `"true"` / CPU `"false"` | 仅 `onnxruntime` 后端有效：是否启用可复用 `OrtIoBinding` 避免每次推理的临时分配 |
+| `parameters["ort_enable_cuda_graph"]` | 否 | `"false"` | 仅 `onnxruntime` + `cuda` EP 有效：是否开启 ORT 内置 CUDA Graph（适合静态 shape 模型） |
+| `parameters["ort_ep_option.<key>"]` | 否 | — | 仅 `onnxruntime` 后端有效：向任意 EP（如 `rocm` / `migraphx` / `cann` / `custom:<Name>`）透传底层字符串选项 |
 | `parameters["mock_mode"]` | 否 | `"echo"` | 仅 `mock` 后端有效：`"echo"`（回显/确定性输出）或 `"batch_size_marker"`（输出实际执行 batch 大小） |
 | `parameters["mock_delay_ms"]` | 否 | `"0"` | 仅 `mock` 后端有效：模拟推理耗时（毫秒） |
 
@@ -258,6 +264,37 @@ parameters: { key: "trt_profile_index", value: { string_value: "0" } }
 ```
 
 > TensorRT 镜像内置 `trident-probe-trt`，可用 `trident-probe-trt /models/resnet50_trt/1/model.plan 0 1` 在上线前验证 Engine 元信息、双实例共享权重并发一致性与 CUDA Graph 捕获。
+
+#### 模板 E：通用 ONNX Runtime 模型（覆盖 NVIDIA CUDA / 海光 DCU ROCm & MIGraphX / 昇腾 CANN / CPU）
+
+```protobuf
+name: "feature_extract_onnx"
+platform: "onnxruntime_onnx"
+max_batch_size: 8
+default_model_filename: "model.onnx"
+
+input [
+  { name: "input", data_type: TYPE_FP32, dims: [ 3, 224, 224 ] }
+]
+output [
+  { name: "output", data_type: TYPE_FP32, dims: [ 2048 ] }
+]
+
+dynamic_batching {
+  preferred_batch_size: [ 2, 4, 8 ]
+  max_queue_delay_microseconds: 2000
+}
+
+instance_group [
+  { count: 1, kind: KIND_GPU, gpus: [ 0 ] }
+]
+
+# 切换国产卡仅需改 execution_provider（如 "rocm" / "migraphx" / "cann" / "custom:MACAExecutionProvider"）
+parameters: { key: "execution_provider", value: { string_value: "cuda" } }
+parameters: { key: "ort_opt_level", value: { string_value: "all" } }
+```
+
+> 可通过环境变量 `TRIDENT_ORT_LIB_PATH` 指定 `libonnxruntime.so` 路径（未设置时默认按 `LD_LIBRARY_PATH` 加载 `libonnxruntime.so`），并使用 `trident-probe-ort /models/feature_extract_onnx/1/model.onnx cuda 0` 上线前体检。
 
 ---
 

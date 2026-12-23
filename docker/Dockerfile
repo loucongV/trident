@@ -70,16 +70,20 @@ RUN --mount=type=cache,id=trident-cargo-registry,target=/usr/local/cargo/registr
       cargo build --release -p infer-server; \
       cargo build --release -p infer-backend-ascend --example probe_om; \
       cargo build --release -p infer-backend-trt --example probe_trt; \
+      cargo build --release -p infer-backend-ort --example probe_ort; \
       cp target/release/trident /usr/local/bin/trident; \
       cp target/release/examples/probe_om /usr/local/bin/trident-probe-om; \
       cp target/release/examples/probe_trt /usr/local/bin/trident-probe-trt; \
+      cp target/release/examples/probe_ort /usr/local/bin/trident-probe-ort; \
     else \
       cargo build --release --target "${RUST_TARGET}" -p infer-server; \
       cargo build --release --target "${RUST_TARGET}" -p infer-backend-ascend --example probe_om; \
       cargo build --release --target "${RUST_TARGET}" -p infer-backend-trt --example probe_trt; \
+      cargo build --release --target "${RUST_TARGET}" -p infer-backend-ort --example probe_ort; \
       cp "target/${RUST_TARGET}/release/trident" /usr/local/bin/trident; \
       cp "target/${RUST_TARGET}/release/examples/probe_om" /usr/local/bin/trident-probe-om; \
       cp "target/${RUST_TARGET}/release/examples/probe_trt" /usr/local/bin/trident-probe-trt; \
+      cp "target/${RUST_TARGET}/release/examples/probe_ort" /usr/local/bin/trident-probe-ort; \
     fi
 
 # ==================== Stage 2a: 极简无 NPU/GPU 镜像（开发/CI/Mock） ====================
@@ -89,6 +93,7 @@ WORKDIR /app
 COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
 COPY --from=builder /usr/local/bin/trident-probe-om /usr/local/bin/trident-probe-om
 COPY --from=builder /usr/local/bin/trident-probe-trt /usr/local/bin/trident-probe-trt
+COPY --from=builder /usr/local/bin/trident-probe-ort /usr/local/bin/trident-probe-ort
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
 
 ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
@@ -109,6 +114,7 @@ RUN bash /tmp/trt-shim/build.sh /usr/local/lib/libtrident_trt_shim.so && rm -rf 
 
 COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
 COPY --from=builder /usr/local/bin/trident-probe-trt /usr/local/bin/trident-probe-trt
+COPY --from=builder /usr/local/bin/trident-probe-ort /usr/local/bin/trident-probe-ort
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
 
 ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \

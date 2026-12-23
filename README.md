@@ -13,7 +13,7 @@
 
 - **零业务代码改造平替 Triton**：线格式兼容官方 `tritonclient[grpc]` / `tritonclient[http]`（覆盖全部 13 个核心 RPC、HTTP JSON、Binary Tensor Data Extension 及 POSIX System Shared Memory 零拷贝）。
 - **极致性能与低显存占用**：同卡多实例共享只读权重、单次读盘内存加载 + Probe 句柄复用、双缓冲异步流水线（Event 重叠 CPU/NPU）与 SHM 零拷贝视图。
-- **单二进制多架构交付**：`infer-backend-ascend`（`dlopen("libascendcl.so")`）与 `infer-backend-trt`（`dlopen("libtrident_trt_shim.so")`）均采用运行期懒加载，编译期零 CANN / CUDA / TensorRT 依赖；同一套二进制可在无卡机器跑 `mock`、在昇腾 310P3（ARM64 / x86_64）跑 `ascend`、在 NVIDIA GPU 跑 `tensorrt`。
+- **单二进制多架构交付**：`infer-backend-ascend`（`dlopen("libascendcl.so")`）、`infer-backend-trt`（`dlopen("libtrident_trt_shim.so")`）与 `infer-backend-ort`（纯 C `dlopen("libonnxruntime.so")`）均采用运行期懒加载，编译期零 CANN / CUDA / TensorRT / ORT 依赖；同一套二进制可在无卡机器跑 `mock`、在昇腾跑 `ascend`、在 NVIDIA GPU 跑 `tensorrt`、在 NVIDIA / 海光 DCU（ROCm/MIGraphX）/ 昇腾 CANN / OpenVINO / 厂商定制 EP 跑 `onnxruntime`。
 - **硬件可插拔**：协议层、动态组批调度层与硬件后端通过 `ExecutionBackend` / `LoadedModel` / `ModelInstance` Trait 彻底解耦，后续接入寒武纪、海光、沐曦、TensorRT 仅需新增后端 crate。
 - **生产级运维闭环**：模型热加载/热卸载（`drain-then-load` / `swap` 显存策略）、K8s `startup/live/ready` 探针、Prometheus `/metrics`、双协议 `SIGTERM` 优雅停机。
 
@@ -136,6 +136,7 @@ kubectl apply -f deploy/k8s/deployment.yaml
 │   ├── infer-protocol/                # gRPC + HTTP/REST v2 + POSIX System SHM 零拷贝
 │   ├── infer-backend-ascend/          # 昇腾 ACL 后端（dlopen 懒加载、共享权重、双缓冲、probe_om）
 │   ├── infer-backend-trt/             # NVIDIA TensorRT 后端（dlopen C-ABI shim、双 Stream、CUDA Graph、probe_trt）
+│   ├── infer-backend-ort/             # 通用 ONNX Runtime 后端（纯 C dlopen、IOBinding、覆盖 CUDA/TRT/ROCm/MIGraphX/CANN/CPU/Custom EP）
 │   ├── infer-backend-mock/            # 无硬件 Mock 后端（单测、压测、CI 联调）
 │   └── infer-server/                  # 统一二进制入口 `trident` 与端到端集成测试
 ├── docker/
@@ -158,7 +159,7 @@ kubectl apply -f deploy/k8s/deployment.yaml
 | **协议** | Triton v2 gRPC（13 RPC）、HTTP/REST v2（JSON + Binary Extension）、POSIX `/dev/shm` 零拷贝、Prometheus `/metrics` |
 | **形状支持** | 静态 Shape、动态 Batch（ATC `--dynamic_batch_size`）；**暂不支持**动态分辨率（`--dynamic_image_size`）与任意动态维度（`--dynamic_dims`） |
 | **适用模型** | 通用 CV（分类/检测/分割/特征/风控）、固定长度编码器类模型；**不适用**自回归 LLM（无 KV-Cache / Continuous Batching） |
-| **硬件与架构** | 昇腾 310P（CANN 8.x / 9.0.0）、NVIDIA GPU（TensorRT 8.5+ / 10.x，兼容 `platform: "tensorrt_plan"`）、无卡 Mock；原生支持 `linux/arm64` 与 `linux/amd64` |
+| **硬件与架构** | 昇腾 310P（CANN 8.x / 9.0.0）、NVIDIA GPU（TensorRT 8.5+ / 10.x，兼容 `platform: "tensorrt_plan"`）、通用 ONNX Runtime（兼容 `platform: "onnxruntime_onnx"`，通过 `execution_provider` 覆盖 CUDA / TensorRT / 海光 ROCm & MIGraphX / CANN / OpenVINO / CPU / `custom:<EP>`）、无卡 Mock；原生支持 `linux/arm64` 与 `linux/amd64` |
 | **部署模式** | 单机 Docker、K8s 共享推理池（整卡多模型混部）、同 Pod / 同节点 SHM 零拷贝 |
 
 更多配置模板、调优参数、运维 SOP 与排障指南，请查阅 [docs/operations-manual.md](docs/operations-manual.md)。
