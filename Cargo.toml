@@ -8,6 +8,7 @@ members = [
     "crates/infer-protocol",
     "crates/infer-backend-mock",
     "crates/infer-backend-ascend",
+    "crates/infer-backend-trt",
     "crates/infer-server",
 ]
 
@@ -43,6 +44,7 @@ infer-registry = { path = "crates/infer-registry" }
 infer-protocol = { path = "crates/infer-protocol" }
 infer-backend-mock = { path = "crates/infer-backend-mock" }
 infer-backend-ascend = { path = "crates/infer-backend-ascend" }
+infer-backend-trt = { path = "crates/infer-backend-trt" }
 
 [profile.release]
 lto = "thin"

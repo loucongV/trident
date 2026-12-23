@@ -126,9 +126,9 @@ CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 | 字段 / 参数 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `name` | 否 | 目录名 | 若填写则必须与模型目录名完全一致 |
-| `backend` | 否 | `"ascend"` | 支持 `"ascend"`、`"mock"`（兼容 `platform` 字段） |
+| `backend` | 否 | `"ascend"` | 支持 `"ascend"`、`"tensorrt"`（兼容 `"trt"` / `platform: "tensorrt_plan"`）、`"mock"` |
 | `max_batch_size` | 否 | `0` | `0` 表示无 batch 维度模型（`dims` 写完整 shape）；`>= 1` 表示第 0 维为 batch（`dims` 不含 batch 维） |
-| `default_model_filename` | 否 | `"model.om"` | 版本目录下的 `.om` 文件名 |
+| `default_model_filename` | 否 | `"model.om"` / `"model.plan"` | 按后端自动选择默认权重文件名（Ascend 默认 `model.om`，TensorRT 默认 `model.plan`） |
 | `input` / `output` | Ascend 可选，Mock 必填 | — | 声明 `name`、`data_type`（`TYPE_FP32`/`TYPE_FP16`/`TYPE_UINT8`/`TYPE_INT8`/`TYPE_INT16`/`TYPE_INT32`/`TYPE_INT64`/`TYPE_FP64`/`TYPE_BOOL`）、`dims` |
 | `dynamic_batching` | 否 | 关闭 | 仅 `max_batch_size >= 1` 时允许开启；包含 `preferred_batch_size` 与 `max_queue_delay_microseconds` |
 | `instance_group` | 否 | `count=1, gpus=[0]` | `kind`（`KIND_GPU`/`KIND_CPU`/`KIND_AUTO`）、`count`（每卡实例数）、`gpus`（逻辑设备 ID 列表） |
@@ -136,6 +136,8 @@ CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 | `parameters["default_timeout_ms"]` | 否 | `"30000"` | 客户端未传 `grpc-timeout` 时的默认超时（毫秒） |
 | `parameters["share_weights"]` | 否 | `"true"` | 同卡多实例是否共享一份只读权重显存；极少数驱动/模型异常时可设为 `"false"` 回退独立显存 |
 | `parameters["eager_dispatch_when_idle"]` | 否 | `"false"` | 设为 `"true"` 时，存在空闲 Worker 且队列为空则跳过 `max_queue_delay_microseconds` 立即发射，优化低并发首包延迟 |
+| `parameters["enable_cuda_graph"]` | 否 | `"false"` | 仅 `tensorrt` 后端有效：设为 `"true"` 时按 `(slot, shape)` 自动捕获并回放 CUDA Graph，显著降低轻模型 CPU 发射开销 |
+| `parameters["trt_profile_index"]` | 否 | `"0"` | 仅 `tensorrt` 后端有效：指定使用的 Optimization Profile 索引（默认 `0`） |
 | `parameters["mock_mode"]` | 否 | `"echo"` | 仅 `mock` 后端有效：`"echo"`（回显/确定性输出）或 `"batch_size_marker"`（输出实际执行 batch 大小） |
 | `parameters["mock_delay_ms"]` | 否 | `"0"` | 仅 `mock` 后端有效：模拟推理耗时（毫秒） |
 
@@ -225,6 +227,37 @@ instance_group [
 parameters: { key: "mock_mode", value: { string_value: "echo" } }
 parameters: { key: "mock_delay_ms", value: { string_value: "5" } }
 ```
+
+#### 模板 D：NVIDIA TensorRT 模型（兼容现有 Triton `platform: "tensorrt_plan"`）
+
+```protobuf
+name: "resnet50_trt"
+platform: "tensorrt_plan"
+max_batch_size: 8
+default_model_filename: "model.plan"
+
+input [
+  { name: "input", data_type: TYPE_FP16, dims: [ 3, 224, 224 ] }
+]
+output [
+  { name: "output", data_type: TYPE_FP16, dims: [ 1000 ] }
+]
+
+dynamic_batching {
+  preferred_batch_size: [ 1, 4, 8 ]
+  max_queue_delay_microseconds: 2000
+}
+
+instance_group [
+  { count: 1, kind: KIND_GPU, gpus: [ 0 ] }
+]
+
+# 轻/中模型推荐开启 CUDA Graph 消除 kernel launch CPU 开销
+parameters: { key: "enable_cuda_graph", value: { string_value: "true" } }
+parameters: { key: "trt_profile_index", value: { string_value: "0" } }
+```
+
+> TensorRT 镜像内置 `trident-probe-trt`，可用 `trident-probe-trt /models/resnet50_trt/1/model.plan 0 1` 在上线前验证 Engine 元信息、双实例共享权重并发一致性与 CUDA Graph 捕获。
 
 ---
 

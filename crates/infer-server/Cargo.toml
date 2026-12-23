@@ -18,6 +18,7 @@ axum.workspace = true
 clap.workspace = true
 infer-backend-ascend.workspace = true
 infer-backend-mock.workspace = true
+infer-backend-trt.workspace = true
 infer-config.workspace = true
 infer-core.workspace = true
 infer-protocol.workspace = true

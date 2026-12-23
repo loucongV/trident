@@ -25,6 +25,7 @@ PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 PUSH="${PUSH:-false}"
 BUILDER_IMAGE="${BUILDER_IMAGE:-rust:1-bullseye}"
 CANN_BASE_IMAGE="${CANN_BASE_IMAGE:-swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-310p-openeuler24.03-py3.11}"
+TRT_BASE_IMAGE="${TRT_BASE_IMAGE:-nvcr.io/nvidia/tensorrt:24.05-py3}"
 CARGO_MIRROR_URL="${CARGO_MIRROR_URL:-}"
 BUILDER_NAME="${BUILDER_NAME:-trident-multiarch}"
 
@@ -34,6 +35,7 @@ echo "=== Trident Multi-Arch Image Build ==="
 echo "  Image          : ${FULL_IMAGE}"
 echo "  Target         : ${TARGET}"
 echo "  CANN Base      : ${CANN_BASE_IMAGE}"
+echo "  TRT Base       : ${TRT_BASE_IMAGE}"
 echo "  Builder Image  : ${BUILDER_IMAGE}"
 echo "  Push           : ${PUSH}"
 
@@ -42,6 +44,7 @@ BUILD_ARGS=(
   --target "${TARGET}"
   --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}"
   --build-arg "CANN_BASE_IMAGE=${CANN_BASE_IMAGE}"
+  --build-arg "TRT_BASE_IMAGE=${TRT_BASE_IMAGE}"
   --tag "${FULL_IMAGE}"
 )
 

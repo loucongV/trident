@@ -35,7 +35,7 @@ pub fn parse_model_config_pbtxt(
     let mut backend = None;
     let mut platform = None;
     let mut max_batch_size: usize = 0;
-    let mut default_model_filename = "model.om".to_string();
+    let mut default_model_filename: Option<String> = None;
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
     let mut dynamic_batching: Option<DynamicBatchConfig> = None;
@@ -59,7 +59,7 @@ pub fn parse_model_config_pbtxt(
                 max_batch_size = v as usize;
             }
             "default_model_filename" => {
-                default_model_filename = value.into_string("default_model_filename")?;
+                default_model_filename = Some(value.into_string("default_model_filename")?);
             }
             "input" => {
                 for item in value.into_message_list("input")? {
@@ -115,6 +115,13 @@ pub fn parse_model_config_pbtxt(
     let resolved_backend = backend
         .or(platform)
         .unwrap_or_else(|| "ascend".to_string());
+
+    let default_model_filename = default_model_filename.unwrap_or_else(|| {
+        match resolved_backend.as_str() {
+            "tensorrt" | "trt" | "tensorrt_plan" => "model.plan".to_string(),
+            _ => "model.om".to_string(),
+        }
+    });
 
     Ok(ParsedModelConfig {
         name,
@@ -673,5 +680,20 @@ mod tests {
         let lenient = parse_model_config_pbtxt(raw, false).unwrap();
         assert_eq!(lenient.outputs.len(), 2);
         assert_eq!(lenient.unknown_fields, vec!["custom_unknown_knob"]);
+    }
+
+    #[test]
+    fn tensorrt_platform_defaults_to_model_plan_filename() {
+        let raw = r#"
+        name: "resnet50"
+        platform: "tensorrt_plan"
+        max_batch_size: 8
+        input [ { name: "input", data_type: TYPE_FP16, dims: [ 3, 224, 224 ] } ]
+        output [ { name: "output", data_type: TYPE_FP16, dims: [ 1000 ] } ]
+        "#;
+
+        let cfg = parse_model_config_pbtxt(raw, true).unwrap();
+        assert_eq!(cfg.backend, "tensorrt_plan");
+        assert_eq!(cfg.default_model_filename, "model.plan");
     }
 }

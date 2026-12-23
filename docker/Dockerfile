@@ -6,13 +6,15 @@
 # - Runtime 阶段零 RUN 指令（COPY --chmod=755），无 QEMU 环境下也可直接出 linux/amd64 + linux/arm64 双架构镜像；
 # - infer-backend-ascend 采用运行期 dlopen("libascendcl.so") 懒加载，编译期零 CANN 依赖；
 # - Builder 基于 Debian 11 (glibc 2.31)，产物向前兼容 openEuler 24.03 / Ubuntu 22.04 / 麒麟 V10；
-# - 提供两个构建目标：
+# - 提供三个构建目标：
 #     --target ascend (默认): 基于华为官方 CANN 9.0.0 310P 双架构镜像
-#     --target slim         : 极简无 CANN 镜像（~35MB，用于 Mock 开发联调或挂载宿主机 CANN）
+#     --target trt          : 基于 NVIDIA TensorRT 镜像（含 libtrident_trt_shim.so 双 Stream + CUDA Graph）
+#     --target slim         : 极简无 NPU/GPU 镜像（~35MB，用于 Mock 开发联调或挂载宿主机驱动）
 
 ARG BUILDER_IMAGE=rust:1-bullseye
 # 华为官方 CANN 9.0.0 310P 多架构镜像（国内 SWR 镜像源，自动适配 linux/amd64 & linux/arm64）
 ARG CANN_BASE_IMAGE=swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-310p-openeuler24.03-py3.11
+ARG TRT_BASE_IMAGE=nvcr.io/nvidia/tensorrt:24.05-py3
 ARG SLIM_BASE_IMAGE=debian:bullseye-slim
 
 # ==================== Stage 1: 原生宿主机交叉编译 Rust 二进制 ====================
@@ -67,21 +69,26 @@ RUN --mount=type=cache,id=trident-cargo-registry,target=/usr/local/cargo/registr
     if [ "${BUILDARCH}" = "${TARGETARCH}" ]; then \
       cargo build --release -p infer-server; \
       cargo build --release -p infer-backend-ascend --example probe_om; \
+      cargo build --release -p infer-backend-trt --example probe_trt; \
       cp target/release/trident /usr/local/bin/trident; \
       cp target/release/examples/probe_om /usr/local/bin/trident-probe-om; \
+      cp target/release/examples/probe_trt /usr/local/bin/trident-probe-trt; \
     else \
       cargo build --release --target "${RUST_TARGET}" -p infer-server; \
       cargo build --release --target "${RUST_TARGET}" -p infer-backend-ascend --example probe_om; \
+      cargo build --release --target "${RUST_TARGET}" -p infer-backend-trt --example probe_trt; \
       cp "target/${RUST_TARGET}/release/trident" /usr/local/bin/trident; \
       cp "target/${RUST_TARGET}/release/examples/probe_om" /usr/local/bin/trident-probe-om; \
+      cp "target/${RUST_TARGET}/release/examples/probe_trt" /usr/local/bin/trident-probe-trt; \
     fi
 
-# ==================== Stage 2a: 极简无 CANN 镜像（开发/CI/Mock） ====================
+# ==================== Stage 2a: 极简无 NPU/GPU 镜像（开发/CI/Mock） ====================
 FROM ${SLIM_BASE_IMAGE} AS slim
 WORKDIR /app
 
 COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
 COPY --from=builder /usr/local/bin/trident-probe-om /usr/local/bin/trident-probe-om
+COPY --from=builder /usr/local/bin/trident-probe-trt /usr/local/bin/trident-probe-trt
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
 
 ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
@@ -93,7 +100,28 @@ ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
 EXPOSE 8000 8001
 ENTRYPOINT ["/usr/local/bin/trident-entrypoint.sh"]
 
-# ==================== Stage 2b: 官方 CANN 9.0.0 昇腾生产镜像（默认） ====================
+# ==================== Stage 2b: NVIDIA TensorRT 生产镜像 ====================
+FROM ${TRT_BASE_IMAGE} AS trt
+WORKDIR /app
+
+COPY crates/infer-backend-trt/shim /tmp/trt-shim
+RUN bash /tmp/trt-shim/build.sh /usr/local/lib/libtrident_trt_shim.so && rm -rf /tmp/trt-shim
+
+COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
+COPY --from=builder /usr/local/bin/trident-probe-trt /usr/local/bin/trident-probe-trt
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
+
+ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
+    TRIDENT_GRPC_ADDR=0.0.0.0:8001 \
+    TRIDENT_MODEL_REPOSITORY=/models \
+    TRIDENT_RELOAD_STRATEGY=drain-then-load \
+    TRIDENT_TRT_SHIM_PATH=/usr/local/lib/libtrident_trt_shim.so \
+    RUST_LOG=info
+
+EXPOSE 8000 8001
+ENTRYPOINT ["/usr/local/bin/trident-entrypoint.sh"]
+
+# ==================== Stage 2c: 官方 CANN 9.0.0 昇腾生产镜像（默认） ====================
 FROM ${CANN_BASE_IMAGE} AS ascend
 WORKDIR /app
 

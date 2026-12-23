@@ -18,12 +18,12 @@ do
     fi
 done
 
-# 补充宿主机挂载的 Ascend Driver 动态库路径
-DRIVER_LIBS="/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64"
+# 补充本地 shim 库与宿主机挂载的 Ascend Driver 动态库路径
+EXTRA_LIBS="/usr/local/lib:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64"
 if [ -n "${LD_LIBRARY_PATH:-}" ]; then
-    export LD_LIBRARY_PATH="${DRIVER_LIBS}:${LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH="${EXTRA_LIBS}:${LD_LIBRARY_PATH}"
 else
-    export LD_LIBRARY_PATH="${DRIVER_LIBS}"
+    export LD_LIBRARY_PATH="${EXTRA_LIBS}"
 fi
 
 exec /usr/local/bin/trident "$@"

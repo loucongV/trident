@@ -542,6 +542,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "infer-backend-trt"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "infer-core",
+ "infer-scheduler",
+ "libc",
+ "parking_lot",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "infer-config"
 version = "0.1.0"
 dependencies = [
@@ -613,6 +626,7 @@ dependencies = [
  "clap",
  "infer-backend-ascend",
  "infer-backend-mock",
+ "infer-backend-trt",
  "infer-config",
  "infer-core",
  "infer-protocol",

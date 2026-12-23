@@ -127,6 +127,11 @@ fn build_backends() -> HashMap<String, Arc<dyn ExecutionBackend>> {
         "ascend".to_string(),
         Arc::new(infer_backend_ascend::AscendBackend::new()),
     );
+    // TensorRT 后端采用运行期 dlopen("libtrident_trt_shim.so") 懒加载，同时兼容 Triton 标准 platform="tensorrt_plan"
+    let trt: Arc<dyn ExecutionBackend> = Arc::new(infer_backend_trt::TrtBackend::new());
+    map.insert("tensorrt".to_string(), Arc::clone(&trt));
+    map.insert("trt".to_string(), Arc::clone(&trt));
+    map.insert("tensorrt_plan".to_string(), trt);
     map
 }
 
