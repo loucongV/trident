@@ -93,7 +93,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Trident v2 gRPC + HTTP/Metrics servers listening"
     );
 
+    // 调大 HTTP/2 初始流控窗口与单帧上限并开启 TCP_NODELAY（注意：不能同时开 http2_adaptive_window，
+    // 否则 hyper 会把初始窗口重置回 64 KiB，导致 MB 级张量反复等待 WINDOW_UPDATE）
     let grpc_fut = Server::builder()
+        .tcp_nodelay(true)
+        .http2_adaptive_window(Some(false))
+        .initial_connection_window_size(Some(32 * 1024 * 1024))
+        .initial_stream_window_size(Some(16 * 1024 * 1024))
+        .max_frame_size(Some(1024 * 1024))
         .add_service(build_grpc_service(grpc_service, cfg.max_grpc_message_bytes))
         .serve_with_shutdown(cfg.grpc_addr, async move {
             let _ = grpc_shutdown_rx.wait_for(|&v| v).await;

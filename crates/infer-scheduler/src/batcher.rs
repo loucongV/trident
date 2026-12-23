@@ -67,6 +67,20 @@ impl BatcherLoop {
                     self.collect_dynamic_batch(first, max_bs, db_cfg.clone())
                         .await
                 }
+                // 与 Triton 默认调度语义对齐：max_batch_size > 1 且未显式配置 dynamic_batching 时，
+                // 仅零等待贪心吸纳队列中已积压请求（max_queue_delay_us = 0），零额外首包延迟。
+                (None, max_bs) if max_bs > 1 => {
+                    self.collect_dynamic_batch(
+                        first,
+                        max_bs,
+                        DynamicBatchConfig {
+                            preferred_batch_sizes: vec![],
+                            max_queue_delay_us: 0,
+                            eager_dispatch_when_idle: true,
+                        },
+                    )
+                    .await
+                }
                 _ => vec![first],
             };
 

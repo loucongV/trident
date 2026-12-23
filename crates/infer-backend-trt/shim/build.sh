@@ -39,12 +39,27 @@ for extra_dir in /usr/local/tensorrt /usr/local/TensorRT /opt/tensorrt; do
 done
 
 echo "[trident-trt-shim] Building ${OUT_LIB} (${ARCH})..."
-g++ -std=c++17 -O3 -fPIC -shared \
-  "${INC_FLAGS[@]}" \
-  "${SCRIPT_DIR}/trident_trt_shim.cpp" \
-  "${LIB_FLAGS[@]}" \
-  -lnvinfer -lnvinfer_plugin -lcudart \
-  -Wl,-rpath,'$ORIGIN' \
-  -o "${OUT_LIB}"
+if [[ -f "${TRT_LIB}/libc_nonshared.a" ]]; then
+  g++ -std=c++17 -O3 -fPIC -shared \
+    "${INC_FLAGS[@]}" \
+    "${SCRIPT_DIR}/trident_trt_shim.cpp" \
+    "${LIB_FLAGS[@]}" \
+    -lnvinfer -lnvinfer_plugin -lcudart \
+    -Wl,-rpath,'$ORIGIN' \
+    -o "${OUT_LIB}"
+else
+  # 部分精简 TensorRT 运行时镜像（如 tritonserver:25.06）移除了 libc_nonshared.a，直接链接 libc.so.6
+  LIBC_SO="${TRT_LIB}/libc.so.6"
+  if [[ ! -f "${LIBC_SO}" ]]; then
+    LIBC_SO="/lib/${ARCH}-linux-gnu/libc.so.6"
+  fi
+  g++ -std=c++17 -O3 -fPIC -shared -nodefaultlibs \
+    "${INC_FLAGS[@]}" \
+    "${SCRIPT_DIR}/trident_trt_shim.cpp" \
+    "${LIB_FLAGS[@]}" \
+    -lnvinfer -lnvinfer_plugin -lcudart -lstdc++ -lm -lgcc_s "${LIBC_SO}" \
+    -Wl,-rpath,'$ORIGIN' \
+    -o "${OUT_LIB}"
+fi
 
 echo "[trident-trt-shim] Built ${OUT_LIB}"

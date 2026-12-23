@@ -15,6 +15,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -456,7 +457,6 @@ int32_t trident_trt_engine_load(
             set_last_error(std::string("failed to compute max_byte_size for output '") + name + "' (data-dependent output shape not supported)");
             return -1;
         }
-        holder->input_is_dynamic[name] = has_dynamic;
         holder->tensors.push_back(info);
     }
 
@@ -605,8 +605,9 @@ int32_t trident_trt_context_submit(
         if (is_dynamic) {
             nvinfer1::Dims trt_dims{};
             trt_dims.nbDims = inputs[i].nb_dims;
+            using DimT = std::remove_reference_t<decltype(trt_dims.d[0])>;
             for (int32_t d = 0; d < inputs[i].nb_dims; ++d) {
-                trt_dims.d[d] = static_cast<decltype(trt_dims.d[0])>(inputs[i].dims[d]);
+                trt_dims.d[d] = static_cast<DimT>(inputs[i].dims[d]);
             }
             if (!ctx->context->setInputShape(inputs[i].name, trt_dims)) {
                 set_last_error(std::string("setInputShape failed for input '") + inputs[i].name + "'");

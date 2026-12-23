@@ -11,9 +11,10 @@ use parking_lot::Mutex;
 use tracing::info;
 
 use crate::ffi::{
-    trt_dtype_to_core, TrtEngine, TrtRuntime, TrtShimLib, TrtTensorInfo, TRIDENT_TRT_MAX_DIMS,
+    trt_dtype_to_core, TrtEngine, TrtShimLib, TrtTensorInfo, TRIDENT_TRT_MAX_DIMS,
 };
 use crate::instance::TrtModelInstance;
+use crate::SharedTrtRuntime;
 
 /// 同卡共享的只读 TensorRT `ICudaEngine` 句柄（多个 `IExecutionContext` 实例复用同一份 GPU 权重显存）
 pub(crate) struct SharedTrtEngine {
@@ -64,7 +65,9 @@ pub struct TrtTensorBinding {
 /// 同卡多实例共享的只读模型规格
 pub(crate) struct TrtModelSpec {
     pub(crate) lib: &'static TrtShimLib,
+    /// 注意字段声明顺序：`engine` 必须在 `_runtime_guard` 之前声明，确保 `ICudaEngine` 总是早于 `IRuntime` 销毁
     pub(crate) engine: SharedTrtEngine,
+    pub(crate) _runtime_guard: Option<Arc<SharedTrtRuntime>>,
     pub(crate) device_id: i32,
     pub(crate) device_lock: Arc<Mutex<()>>,
     pub(crate) profile_index: i32,
@@ -82,9 +85,9 @@ pub struct TrtLoadedModel {
 
 impl TrtLoadedModel {
     /// 单次读盘 `.plan`/`.engine` 并在 `device_lock` 保护下反序列化为共享 `ICudaEngine`
-    pub fn load(
+    pub(crate) fn load(
         lib: &'static TrtShimLib,
-        runtime: *mut TrtRuntime,
+        runtime: Arc<SharedTrtRuntime>,
         model_path: &Path,
         device_id: i32,
         device_lock: Arc<Mutex<()>>,
@@ -109,7 +112,7 @@ impl TrtLoadedModel {
 
         Self::load_from_bytes(
             lib,
-            runtime,
+            Some(runtime),
             &plan_bytes,
             device_id,
             device_lock,
@@ -122,7 +125,7 @@ impl TrtLoadedModel {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_from_bytes(
         lib: &'static TrtShimLib,
-        runtime: *mut TrtRuntime,
+        runtime: Option<Arc<SharedTrtRuntime>>,
         plan_bytes: &[u8],
         device_id: i32,
         device_lock: Arc<Mutex<()>>,
@@ -131,12 +134,16 @@ impl TrtLoadedModel {
         options: &ModelLoadOptions,
     ) -> Result<Arc<Self>, InferError> {
         let guard = device_lock.lock();
+        let runtime_ptr = runtime
+            .as_ref()
+            .map(|r| r.as_ptr())
+            .unwrap_or(ptr::null_mut());
 
         let mut raw_engine: *mut TrtEngine = ptr::null_mut();
         unsafe {
             lib.check(
                 (lib.engine_load)(
-                    runtime,
+                    runtime_ptr,
                     device_id,
                     plan_bytes.as_ptr() as *const _,
                     plan_bytes.len(),
@@ -280,6 +287,7 @@ impl TrtLoadedModel {
             spec: Arc::new(TrtModelSpec {
                 lib,
                 engine,
+                _runtime_guard: runtime,
                 device_id,
                 device_lock,
                 profile_index,

@@ -15,13 +15,19 @@ use tracing::info;
 use crate::ffi::{trt_shim, TrtRuntime, TrtShimLib};
 use crate::model::TrtLoadedModel;
 
-struct SharedTrtRuntime {
+pub(crate) struct SharedTrtRuntime {
     lib: &'static TrtShimLib,
     raw: *mut TrtRuntime,
 }
 
 unsafe impl Send for SharedTrtRuntime {}
 unsafe impl Sync for SharedTrtRuntime {}
+
+impl SharedTrtRuntime {
+    pub(crate) fn as_ptr(&self) -> *mut TrtRuntime {
+        self.raw
+    }
+}
 
 impl Drop for SharedTrtRuntime {
     fn drop(&mut self) {
@@ -38,7 +44,7 @@ impl Drop for SharedTrtRuntime {
 /// 采用运行期 `dlopen("libtrident_trt_shim.so")` 懒加载，无 GPU/TensorRT 环境零开销。
 #[derive(Default)]
 pub struct TrtBackend {
-    runtime: Mutex<Option<SharedTrtRuntime>>,
+    runtime: Mutex<Option<Arc<SharedTrtRuntime>>>,
     /// Per-Device 串行加载锁，保护 `deserializeCudaEngine` 与 `createExecutionContext`
     device_locks: Mutex<HashMap<i32, Arc<Mutex<()>>>>,
 }
@@ -48,11 +54,11 @@ impl TrtBackend {
         Self::default()
     }
 
-    fn ensure_runtime(&self) -> Result<(&'static TrtShimLib, *mut TrtRuntime), InferError> {
+    fn ensure_runtime(&self) -> Result<(&'static TrtShimLib, Arc<SharedTrtRuntime>), InferError> {
         let lib = trt_shim()?;
         let mut guard = self.runtime.lock();
         if let Some(ref rt) = *guard {
-            return Ok((lib, rt.raw));
+            return Ok((lib, Arc::clone(rt)));
         }
 
         let mut raw: *mut TrtRuntime = ptr::null_mut();
@@ -65,9 +71,10 @@ impl TrtBackend {
                 recoverable: false,
             });
         }
-        *guard = Some(SharedTrtRuntime { lib, raw });
+        let shared = Arc::new(SharedTrtRuntime { lib, raw });
+        *guard = Some(Arc::clone(&shared));
         info!("TensorRT IRuntime initialized via libtrident_trt_shim.so");
-        Ok((lib, raw))
+        Ok((lib, shared))
     }
 
     fn lock_for_device(&self, device_id: i32) -> Arc<Mutex<()>> {
@@ -102,7 +109,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::ffi::{c_char, c_void};
     use std::path::Path;
-    use std::ptr;
     use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
@@ -422,7 +428,7 @@ mod tests {
 
         let loaded = TrtLoadedModel::load_from_bytes(
             lib,
-            ptr::null_mut(),
+            None,
             b"fake-trt-plan-bytes",
             0,
             Arc::new(Mutex::new(())),

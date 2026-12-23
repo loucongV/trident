@@ -116,6 +116,7 @@ ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
     TRIDENT_MODEL_REPOSITORY=/models \
     TRIDENT_RELOAD_STRATEGY=drain-then-load \
     TRIDENT_TRT_SHIM_PATH=/usr/local/lib/libtrident_trt_shim.so \
+    CUDA_MODULE_LOADING=LAZY \
     RUST_LOG=info
 
 EXPOSE 8000 8001

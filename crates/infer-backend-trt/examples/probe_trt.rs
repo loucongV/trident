@@ -131,8 +131,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }));
     }
 
-    let r0 = handles.remove(0).join().expect("thread 0 panicked")?;
-    let r1 = handles.remove(0).join().expect("thread 1 panicked")?;
+    // 先 join 全部工作线程再检查错误，防止线程仍在执行 TensorRT 时主线程提前 Drop Engine/Runtime
+    let results: Vec<Result<Vec<Bytes>, String>> = handles
+        .into_iter()
+        .enumerate()
+        .map(|(idx, h)| {
+            h.join()
+                .unwrap_or_else(|_| Err(format!("thread {} panicked", idx)))
+        })
+        .collect();
+    let r0 = results[0].as_ref().map_err(|e| e.clone())?;
+    let r1 = results[1].as_ref().map_err(|e| e.clone())?;
     assert_eq!(r0, r1, "shared-engine instances produced different outputs!");
     println!("[PASS] 2 shared-engine instances executed 10x concurrently with bit-exact outputs and clean unload.");
     Ok(())
