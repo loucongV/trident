@@ -65,8 +65,13 @@ impl ModelDispatcher {
         let worker_count = instances.len();
         let (queue_tx, queue_rx) = mpsc::channel::<InferTask>(metadata.max_queue_size);
         let (batch_tx, batch_rx) = crossbeam_channel::unbounded();
-        // 在途批次数上限 = worker_count * 2，兼顾流水线吞吐与背压传导
-        let inflight_sem = Arc::new(Semaphore::new(worker_count * 2));
+        let total_pipeline_slots: usize = instances
+            .iter()
+            .map(|inst| inst.pipeline_slots().max(1))
+            .sum();
+        // 在途批次数上限与后端真实流水槽位对齐：双缓冲后端为 worker_count * 2，
+        // 单槽同步后端为 worker_count，避免 Worker 忙碌时提前封出半满小批滞留在下游通道
+        let inflight_sem = Arc::new(Semaphore::new(total_pipeline_slots));
         let counters = Arc::new(BatcherCounters::default());
         let active_workers = Arc::new(AtomicUsize::new(0));
 
@@ -599,6 +604,55 @@ mod tests {
             max_slots.load(Ordering::Acquire),
             2,
             "expected double-buffered worker to overlap 2 slots in flight"
+        );
+
+        dispatcher.shutdown(Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn pull_based_batching_absorbs_backlog_at_zero_delay() {
+        let inst = Box::new(TestEchoInstance {
+            delay: Duration::from_millis(25),
+            fail_first: Arc::new(AtomicUsize::new(0)),
+            recoverable_fail: true,
+            resets: Arc::new(AtomicUsize::new(0)),
+            shutdowns: Arc::new(AtomicUsize::new(0)),
+        });
+        // max_batch_size=8，delay=0，单槽实例：首个请求占住 Worker 期间积压的 8 个请求应在释放配额后合为 1 整批
+        let dispatcher = Arc::new(
+            ModelDispatcher::start(sample_metadata(8, 32, 0), vec![inst]).unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        // 先发射 1 个请求占满 Worker（25ms）
+        let d0 = Arc::clone(&dispatcher);
+        let first = tokio::spawn(async move {
+            d0.infer(make_req(&[0.0]), deadline).await.unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(4)).await;
+
+        // Worker 忙碌期间连续打入 8 个请求
+        let mut rest = Vec::with_capacity(8);
+        for i in 1..=8 {
+            let d = Arc::clone(&dispatcher);
+            rest.push(tokio::spawn(async move {
+                let res = d.infer(make_req(&[i as f32]), deadline).await.unwrap();
+                decode_f32(&res.tensors[0])[0]
+            }));
+        }
+
+        let _ = first.await.unwrap();
+        for (idx, h) in rest.into_iter().enumerate() {
+            assert_eq!(h.await.unwrap(), (idx + 1) as f32);
+        }
+
+        let stats = dispatcher.stats();
+        assert_eq!(stats.samples_dispatched, 9);
+        // 理想情况下仅 2 个批次（第 1 批=1，第 2 批=8），绝不会提前封出碎片小批
+        assert!(
+            stats.batches_dispatched <= 3,
+            "expected backlog to coalesce into full batch, got {} batches",
+            stats.batches_dispatched
         );
 
         dispatcher.shutdown(Duration::from_secs(2)).await;

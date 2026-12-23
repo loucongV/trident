@@ -183,8 +183,9 @@ impl OrtLoadedModel {
         let intra_threads = parse_positive_i32(options, "ort_intra_op_threads", default_intra)?;
         let inter_threads = parse_positive_i32(options, "ort_inter_op_threads", 1)?;
         let enable_cuda_graph = parse_bool_param(options, "ort_enable_cuda_graph", false)?;
-        let default_iobinding = provider != ExecutionProvider::Cpu;
-        let use_iobinding = parse_bool_param(options, "ort_use_iobinding", default_iobinding)?;
+        // CPU 内存输入/输出路径直接走 OrtSession::Run 更高效（省去每批 Clear/Bind/Sync 开销）；
+        // 仅开启 ORT CUDA Graph 时自动默认启用 IOBinding，或由用户显式通过 ort_use_iobinding 覆盖
+        let use_iobinding = parse_bool_param(options, "ort_use_iobinding", enable_cuda_graph)?;
         let cudnn_search = parse_cudnn_search(options)?;
         let extra_ep_options = extract_ep_options(options);
 

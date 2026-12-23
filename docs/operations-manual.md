@@ -141,7 +141,7 @@ CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 | `parameters["execution_provider"]` | 否 | 按 `instance_group.kind` 推导 | 仅 `onnxruntime` 后端有效：`cpu` / `cuda` / `tensorrt` / `rocm` / `migraphx` / `cann` / `openvino` / `custom:<ProviderName>`（`KIND_GPU` 默认 `cuda`，`KIND_CPU` 默认 `cpu`） |
 | `parameters["ort_opt_level"]` | 否 | `"all"` | 仅 `onnxruntime` 后端有效：图优化等级 `disable` / `basic` / `extended` / `all` |
 | `parameters["ort_intra_op_threads"]` / `ort_inter_op_threads` | 否 | `1` / `1` | 仅 `onnxruntime` 后端有效：Session 算子内/算子间线程数（GPU 场景默认 1，避免多实例抢核） |
-| `parameters["ort_use_iobinding"]` | 否 | GPU `"true"` / CPU `"false"` | 仅 `onnxruntime` 后端有效：是否启用可复用 `OrtIoBinding` 避免每次推理的临时分配 |
+| `parameters["ort_use_iobinding"]` | 否 | `"false"`（开 CUDA Graph 默认 `"true"`） | 仅 `onnxruntime` 后端有效：常规 CPU 指针输入默认走低开销 `OrtSession::Run()`；开启 `ort_enable_cuda_graph` 时自动启用 `OrtIoBinding` |
 | `parameters["ort_enable_cuda_graph"]` | 否 | `"false"` | 仅 `onnxruntime` + `cuda` EP 有效：是否开启 ORT 内置 CUDA Graph（适合静态 shape 模型） |
 | `parameters["ort_ep_option.<key>"]` | 否 | — | 仅 `onnxruntime` 后端有效：向任意 EP（如 `rocm` / `migraphx` / `cann` / `custom:<Name>`）透传底层字符串选项 |
 | `parameters["mock_mode"]` | 否 | `"echo"` | 仅 `mock` 后端有效：`"echo"`（回显/确定性输出）或 `"batch_size_marker"`（输出实际执行 batch 大小） |

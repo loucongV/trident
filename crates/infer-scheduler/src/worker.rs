@@ -145,9 +145,20 @@ fn run_sync_worker_loop(
             continue;
         };
 
-        let total_batch = prepared.batch_input.total_batch;
+        let PreparedBatch {
+            batch_input,
+            request_batches,
+            resp_txs,
+            _inflight_permit: inflight_permit,
+        } = prepared;
+        let total_batch = batch_input.total_batch;
         let exec_start = Instant::now();
-        match instance.execute(&prepared.batch_input) {
+        let exec_res = instance.execute(&batch_input);
+        // 推理完成立刻归还配额，让 Batcher 在本线程拆包回传与释放旧缓冲的同时并行组装下一批，消除批间气泡
+        drop(inflight_permit);
+        drop(batch_input);
+
+        match exec_res {
             Ok(batch_output) => {
                 if let Some(m) = metrics {
                     m.exec_duration.observe(exec_start.elapsed().as_secs_f64());
@@ -155,8 +166,8 @@ fn run_sync_worker_loop(
                 consecutive_errors = 0;
                 dispatch_batch_output(
                     metadata,
-                    prepared.resp_txs,
-                    &prepared.request_batches,
+                    resp_txs,
+                    &request_batches,
                     total_batch,
                     batch_output,
                 );
@@ -168,7 +179,7 @@ fn run_sync_worker_loop(
                     instance,
                     metrics,
                     &mut consecutive_errors,
-                    prepared.resp_txs,
+                    resp_txs,
                     err,
                 ) {
                     break;

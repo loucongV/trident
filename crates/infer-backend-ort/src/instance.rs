@@ -52,6 +52,11 @@ struct ActiveOrtRuntime {
     io_binding: *mut OrtIoBinding,
     /// 多请求拼批时复用的连续暂存缓冲（单请求批走零拷贝直传，不触碰此缓冲）
     staging_inputs: Vec<Vec<u8>>,
+    /// `Run()` 热路径复用的名称与指针数组，消除每批堆分配
+    in_names: Vec<*const c_char>,
+    out_names: Vec<*const c_char>,
+    in_ptrs: Vec<*const OrtValue>,
+    raw_outputs: Vec<*mut OrtValue>,
 }
 
 impl ActiveOrtRuntime {
@@ -219,8 +224,7 @@ impl OrtModelInstance {
         })?;
 
         let mut in_guard = OrtValueGuard::new(lib, spec.input_bindings.len());
-        let mut in_names: Vec<*const c_char> = Vec::with_capacity(spec.input_bindings.len());
-        let mut in_ptrs: Vec<*const OrtValue> = Vec::with_capacity(spec.input_bindings.len());
+        rt.in_ptrs.clear();
 
         for (in_idx, binding) in spec.input_bindings.iter().enumerate() {
             let merged_shape =
@@ -245,37 +249,31 @@ impl OrtModelInstance {
                 )?;
             }
             in_guard.push(ort_val);
-            in_names.push(binding.c_name.as_ptr());
-            in_ptrs.push(ort_val as *const OrtValue);
+            rt.in_ptrs.push(ort_val as *const OrtValue);
         }
 
-        let out_names: Vec<*const c_char> = spec
-            .output_bindings
-            .iter()
-            .map(|b| b.c_name.as_ptr())
-            .collect();
-        let mut raw_outputs: Vec<*mut OrtValue> = vec![ptr::null_mut(); out_names.len()];
+        rt.raw_outputs.fill(ptr::null_mut());
 
         unsafe {
             lib.check(
                 (lib.run)(
                     spec.session.as_ptr(),
                     ptr::null(),
-                    in_names.as_ptr(),
-                    in_ptrs.as_ptr(),
-                    in_ptrs.len(),
-                    out_names.as_ptr(),
-                    out_names.len(),
-                    raw_outputs.as_mut_ptr(),
+                    rt.in_names.as_ptr(),
+                    rt.in_ptrs.as_ptr(),
+                    rt.in_ptrs.len(),
+                    rt.out_names.as_ptr(),
+                    rt.out_names.len(),
+                    rt.raw_outputs.as_mut_ptr(),
                 ),
                 "Run",
                 false,
             )?;
         }
 
-        let mut out_guard = OrtValueGuard::new(lib, raw_outputs.len());
-        for v in raw_outputs {
-            out_guard.push(v);
+        let mut out_guard = OrtValueGuard::new(lib, rt.raw_outputs.len());
+        for v in rt.raw_outputs.iter_mut() {
+            out_guard.push(std::mem::replace(v, ptr::null_mut()));
         }
 
         let tensors = extract_output_tensors(lib, &spec.output_bindings, &out_guard.values)?;
@@ -294,6 +292,18 @@ impl ModelInstance for OrtModelInstance {
             cpu_mem_info: ptr::null_mut(),
             io_binding: ptr::null_mut(),
             staging_inputs: vec![Vec::new(); spec.input_bindings.len()],
+            in_names: spec
+                .input_bindings
+                .iter()
+                .map(|b| b.c_name.as_ptr())
+                .collect(),
+            out_names: spec
+                .output_bindings
+                .iter()
+                .map(|b| b.c_name.as_ptr())
+                .collect(),
+            in_ptrs: Vec::with_capacity(spec.input_bindings.len()),
+            raw_outputs: vec![ptr::null_mut(); spec.output_bindings.len()],
         };
 
         let init_res = (|| -> Result<(), InferError> {

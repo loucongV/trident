@@ -59,6 +59,25 @@ impl BatcherLoop {
                 break;
             };
 
+            // 先等待真实可用的 Worker 流水槽位（pull-based），再从队列捞满已积压请求；
+            // 避免 max_queue_delay_us = 0 时在 GPU 忙碌期间提前封出半满小批干等信号量
+            let permit = match self.inflight_sem.clone().acquire_owned().await {
+                Ok(p) => p,
+                Err(_) => {
+                    fail_tasks(
+                        vec![first],
+                        InferError::ModelNotReady(format!("model '{}' is shutting down", model_name)),
+                    );
+                    break;
+                }
+            };
+
+            // 等待配额期间队头任务可能已过期或被客户端取消，先检查再决定是否进入攒批
+            let Some(first) = self.check_task_alive(first, Instant::now()) else {
+                drop(permit);
+                continue;
+            };
+
             let tasks = match (
                 &self.metadata.dynamic_batching,
                 self.metadata.max_batch_size,
@@ -85,22 +104,11 @@ impl BatcherLoop {
             };
 
             if tasks.is_empty() {
+                drop(permit);
                 continue;
             }
 
-            // 异步等待在途配额，避免阻塞 Tokio Worker 线程
-            let permit = match self.inflight_sem.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => {
-                    fail_tasks(
-                        tasks,
-                        InferError::ModelNotReady(format!("model '{}' is shutting down", model_name)),
-                    );
-                    break;
-                }
-            };
-
-            // 拿到配额后再做一次过期/取消剔除，杜绝把等待配额期间已超时的请求送入 NPU
+            // 攒批窗口结束后再做一次过期/取消剔除，杜绝把等待期间已超时的请求送入后端
             let (live_tasks, live_batch) = self.filter_live(tasks);
             if live_tasks.is_empty() {
                 drop(permit);
