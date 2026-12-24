@@ -610,10 +610,12 @@ dependencies = [
 name = "infer-registry"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "infer-config",
  "infer-core",
  "infer-scheduler",
  "parking_lot",
+ "tempfile",
  "tokio",
  "tracing",
 ]

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use infer_core::{InferError, ModelInstance, ModelMetadata, ModelMetrics, RequestInputs};
+use infer_core::{
+    InferError, ModelInstance, ModelMetadata, ModelMetrics, RequestInputs, WarmupPlan,
+};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle as TokioJoinHandle;
@@ -48,11 +50,26 @@ impl ModelDispatcher {
         Self::start_with_metrics(metadata, instances, None)
     }
 
-    /// 带 Prometheus 指标句柄启动模型调度器
+    /// 带 Prometheus 指标句柄启动模型调度器（不执行预热）
     pub fn start_with_metrics(
         metadata: ModelMetadata,
         instances: Vec<Box<dyn ModelInstance>>,
         metrics: Option<Arc<ModelMetrics>>,
+    ) -> Result<Self, InferError> {
+        Self::start_with_warmup(
+            metadata,
+            instances,
+            metrics,
+            Arc::new(WarmupPlan::default()),
+        )
+    }
+
+    /// 带 Prometheus 指标与启动预热计划启动模型调度器（所有 Worker 预热完成后才返回 Ready）
+    pub fn start_with_warmup(
+        metadata: ModelMetadata,
+        instances: Vec<Box<dyn ModelInstance>>,
+        metrics: Option<Arc<ModelMetrics>>,
+        warmup_plan: Arc<WarmupPlan>,
     ) -> Result<Self, InferError> {
         if instances.is_empty() {
             return Err(InferError::InvalidConfig(format!(
@@ -86,6 +103,7 @@ impl ModelDispatcher {
                 Arc::clone(&counters),
                 metrics.clone(),
                 Arc::clone(&active_workers),
+                Arc::clone(&warmup_plan),
             ) {
                 Ok(h) => worker_handles.push(h),
                 Err(err) => {
@@ -656,5 +674,111 @@ mod tests {
         );
 
         dispatcher.shutdown(Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn warmup_runs_on_every_worker_and_every_pipeline_slot_before_ready() {
+        let slot_hits = Arc::new(AtomicUsize::new(0));
+
+        struct CountingPipelinedInstance {
+            slot_hits: Arc<AtomicUsize>,
+            fail_warmup: bool,
+        }
+
+        impl ModelInstance for CountingPipelinedInstance {
+            fn init_on_thread(&mut self) -> Result<(), InferError> {
+                Ok(())
+            }
+            fn execute(&mut self, batch: &BatchInput) -> Result<BatchOutput, InferError> {
+                let sub = self.submit_batch(0, batch)?;
+                self.collect_batch(sub)
+            }
+            fn reset_on_thread(&mut self) -> Result<(), InferError> {
+                Ok(())
+            }
+            fn shutdown_on_thread(&mut self) {}
+            fn pipeline_slots(&self) -> usize {
+                2
+            }
+            fn submit_batch(
+                &mut self,
+                slot_id: usize,
+                batch: &BatchInput,
+            ) -> Result<infer_core::SubmittedBatch, InferError> {
+                if self.fail_warmup {
+                    return Err(InferError::Backend {
+                        message: "bad warmup input".into(),
+                        recoverable: false,
+                    });
+                }
+                self.slot_hits.fetch_add(1, Ordering::AcqRel);
+                Ok(infer_core::SubmittedBatch {
+                    slot_id,
+                    total_batch: batch.total_batch,
+                })
+            }
+            fn collect_batch(
+                &mut self,
+                submitted: infer_core::SubmittedBatch,
+            ) -> Result<BatchOutput, InferError> {
+                Ok(BatchOutput {
+                    tensors: vec![TensorBuf {
+                        dtype: DataType::Fp32,
+                        shape: vec![submitted.total_batch as i64, 1],
+                        data: Bytes::from(vec![0u8; submitted.total_batch * 4]).into(),
+                    }],
+                })
+            }
+        }
+
+        let plan = Arc::new(infer_core::WarmupPlan {
+            strict: true,
+            samples: vec![infer_core::WarmupSample {
+                name: "bs1".into(),
+                count: 2,
+                batch: BatchInput {
+                    total_batch: 1,
+                    requests: vec![make_req(&[0.0])],
+                },
+            }],
+        });
+
+        let instances: Vec<Box<dyn ModelInstance>> = vec![
+            Box::new(CountingPipelinedInstance {
+                slot_hits: Arc::clone(&slot_hits),
+                fail_warmup: false,
+            }),
+            Box::new(CountingPipelinedInstance {
+                slot_hits: Arc::clone(&slot_hits),
+                fail_warmup: false,
+            }),
+        ];
+
+        let dispatcher = ModelDispatcher::start_with_warmup(
+            sample_metadata(2, 16, 0),
+            instances,
+            None,
+            Arc::clone(&plan),
+        )
+        .unwrap();
+
+        // 2 个 Worker × 2 个双缓冲槽位 × count=2 = 8 次预热全部在 start_with_warmup 返回前完成
+        assert_eq!(slot_hits.load(Ordering::Acquire), 8);
+        dispatcher.shutdown(Duration::from_secs(2)).await;
+
+        // 严格模式预热失败时必须阻止模型就绪
+        let bad_inst: Vec<Box<dyn ModelInstance>> = vec![Box::new(CountingPipelinedInstance {
+            slot_hits: Arc::clone(&slot_hits),
+            fail_warmup: true,
+        })];
+        let err = ModelDispatcher::start_with_warmup(
+            sample_metadata(2, 16, 0),
+            bad_inst,
+            None,
+            plan,
+        )
+        .err()
+        .expect("strict warmup failure must reject startup");
+        assert!(matches!(err, InferError::Backend { .. }));
     }
 }

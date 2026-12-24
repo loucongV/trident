@@ -14,6 +14,8 @@ use parking_lot::RwLock;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::info;
 
+use crate::warmup::build_warmup_plan;
+
 /// 模型热加载显存策略
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReloadStrategy {
@@ -380,12 +382,18 @@ fn build_model_dispatchers(
             ))
         })?;
         let final_metadata = first_loaded.metadata().clone();
+        let warmup_plan = Arc::new(build_warmup_plan(
+            model,
+            &final_metadata,
+            first_loaded.supported_dynamic_batches(),
+        )?);
         let model_metrics = metrics.model(&final_metadata.name, &final_metadata.version);
 
-        let dispatcher = Arc::new(ModelDispatcher::start_with_metrics(
+        let dispatcher = Arc::new(ModelDispatcher::start_with_warmup(
             final_metadata,
             instances,
             Some(model_metrics),
+            warmup_plan,
         )?);
         result.push((ver_entry.version.clone(), dispatcher));
 

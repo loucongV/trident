@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use infer_core::{
-    DataType, DynamicBatchConfig, InferError, InstanceGroupSpec, InstanceKind, TensorDesc,
+    DataType, DynamicBatchConfig, InferError, InstanceGroupSpec, InstanceKind, ModelWarmupSpec,
+    TensorDesc, WarmupInputData, WarmupInputSpec,
 };
 use tracing::warn;
 
@@ -16,6 +17,7 @@ pub struct ParsedModelConfig {
     pub outputs: Vec<TensorDesc>,
     pub dynamic_batching: Option<DynamicBatchConfig>,
     pub instance_groups: Vec<InstanceGroupSpec>,
+    pub model_warmup: Vec<ModelWarmupSpec>,
     pub parameters: BTreeMap<String, String>,
     /// 记录遇到但当前未实现的字段路径，便于告警或严格模式拒绝
     pub unknown_fields: Vec<String>,
@@ -40,6 +42,7 @@ pub fn parse_model_config_pbtxt(
     let mut outputs = Vec::new();
     let mut dynamic_batching: Option<DynamicBatchConfig> = None;
     let mut instance_groups = Vec::new();
+    let mut model_warmup = Vec::new();
     let mut parameters = BTreeMap::new();
     let mut unknown_fields = Vec::new();
 
@@ -78,6 +81,11 @@ pub fn parse_model_config_pbtxt(
             "instance_group" => {
                 for item in value.into_message_list("instance_group")? {
                     instance_groups.push(parse_instance_group(item, &mut unknown_fields)?);
+                }
+            }
+            "model_warmup" => {
+                for item in value.into_message_list("model_warmup")? {
+                    model_warmup.push(parse_model_warmup(item, &mut unknown_fields)?);
                 }
             }
             "parameters" => {
@@ -133,6 +141,7 @@ pub fn parse_model_config_pbtxt(
         outputs,
         dynamic_batching,
         instance_groups,
+        model_warmup,
         parameters,
         unknown_fields,
     })
@@ -328,6 +337,189 @@ fn parse_parameter_entry(
         ))
     })?;
     Ok((key, val))
+}
+
+fn parse_model_warmup(
+    fields: Vec<(String, Value)>,
+    unknown_fields: &mut Vec<String>,
+) -> Result<ModelWarmupSpec, InferError> {
+    let mut name: Option<String> = None;
+    let mut batch_size: usize = 0;
+    let mut count: usize = 1;
+    let mut inputs = BTreeMap::new();
+
+    for (k, v) in fields {
+        match k.as_str() {
+            "name" => name = Some(v.into_string("model_warmup.name")?),
+            "batch_size" => {
+                let b = v.into_i64("model_warmup.batch_size")?;
+                if b < 0 {
+                    return Err(InferError::InvalidConfig(format!(
+                        "model_warmup.batch_size must be >= 0, got {}",
+                        b
+                    )));
+                }
+                batch_size = b as usize;
+            }
+            "count" => {
+                let c = v.into_i64("model_warmup.count")?;
+                if c <= 0 {
+                    return Err(InferError::InvalidConfig(format!(
+                        "model_warmup.count must be > 0, got {}",
+                        c
+                    )));
+                }
+                count = c as usize;
+            }
+            "inputs" => {
+                for item in v.into_message_list("model_warmup.inputs")? {
+                    let (in_name, spec) = parse_warmup_input_entry(item, unknown_fields)?;
+                    if inputs.insert(in_name.clone(), spec).is_some() {
+                        return Err(InferError::InvalidConfig(format!(
+                            "duplicate model_warmup.inputs key '{}'",
+                            in_name
+                        )));
+                    }
+                }
+            }
+            other => unknown_fields.push(format!("model_warmup.{other}")),
+        }
+    }
+
+    let name = name
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| InferError::InvalidConfig("model_warmup.name is required".into()))?;
+    if inputs.is_empty() {
+        return Err(InferError::InvalidConfig(format!(
+            "model_warmup '{}' must declare at least one input",
+            name
+        )));
+    }
+
+    Ok(ModelWarmupSpec {
+        name,
+        batch_size,
+        count,
+        inputs,
+    })
+}
+
+fn parse_warmup_input_entry(
+    fields: Vec<(String, Value)>,
+    unknown_fields: &mut Vec<String>,
+) -> Result<(String, WarmupInputSpec), InferError> {
+    let mut key: Option<String> = None;
+    let mut val_fields: Option<Vec<(String, Value)>> = None;
+
+    for (k, v) in fields {
+        match k.as_str() {
+            "key" => key = Some(v.into_string("model_warmup.inputs.key")?),
+            "value" => val_fields = Some(v.into_message("model_warmup.inputs.value")?),
+            other => unknown_fields.push(format!("model_warmup.inputs.{other}")),
+        }
+    }
+
+    let key = key
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| InferError::InvalidConfig("model_warmup.inputs.key is required".into()))?;
+    let inner = val_fields.ok_or_else(|| {
+        InferError::InvalidConfig(format!("model_warmup.inputs['{}'].value is required", key))
+    })?;
+
+    let mut data_type: Option<DataType> = None;
+    let mut dims: Vec<i64> = Vec::new();
+    let mut zero_data = false;
+    let mut random_data = false;
+    let mut input_data_file: Option<String> = None;
+
+    for (ik, iv) in inner {
+        match ik.as_str() {
+            "data_type" => {
+                let raw = iv.into_ident_or_string("model_warmup.inputs.value.data_type")?;
+                data_type = Some(DataType::from_triton_str(&raw).ok_or_else(|| {
+                    InferError::InvalidConfig(format!(
+                        "unsupported model_warmup.inputs['{}'].data_type '{}'",
+                        key, raw
+                    ))
+                })?);
+            }
+            "dims" => {
+                for d in iv.into_i64_list("model_warmup.inputs.value.dims")? {
+                    if d < 0 {
+                        return Err(InferError::InvalidConfig(format!(
+                            "model_warmup.inputs['{}'].dims must be >= 0, got {}",
+                            key, d
+                        )));
+                    }
+                    dims.push(d);
+                }
+            }
+            "zero_data" => {
+                let raw = iv.into_ident_or_string("model_warmup.inputs.value.zero_data")?;
+                zero_data = parse_bool_param("model_warmup.inputs.value.zero_data", &raw)?;
+            }
+            "random_data" => {
+                let raw = iv.into_ident_or_string("model_warmup.inputs.value.random_data")?;
+                random_data = parse_bool_param("model_warmup.inputs.value.random_data", &raw)?;
+            }
+            "input_data_file" => {
+                let file = iv.into_string("model_warmup.inputs.value.input_data_file")?;
+                if file.is_empty()
+                    || file.contains('/')
+                    || file.contains('\\')
+                    || file == "."
+                    || file == ".."
+                    || file.contains("..")
+                {
+                    return Err(InferError::InvalidConfig(format!(
+                        "invalid model_warmup.inputs['{}'].input_data_file '{}'",
+                        key, file
+                    )));
+                }
+                input_data_file = Some(file);
+            }
+            other => unknown_fields.push(format!("model_warmup.inputs.value.{other}")),
+        }
+    }
+
+    let data_type = data_type.ok_or_else(|| {
+        InferError::InvalidConfig(format!(
+            "model_warmup.inputs['{}'].data_type is required",
+            key
+        ))
+    })?;
+    if dims.is_empty() {
+        return Err(InferError::InvalidConfig(format!(
+            "model_warmup.inputs['{}'].dims must not be empty",
+            key
+        )));
+    }
+
+    let source_count =
+        usize::from(zero_data) + usize::from(random_data) + usize::from(input_data_file.is_some());
+    if source_count > 1 {
+        return Err(InferError::InvalidConfig(format!(
+            "model_warmup.inputs['{}'] must specify at most one of zero_data, random_data, input_data_file",
+            key
+        )));
+    }
+
+    let data = if let Some(file) = input_data_file {
+        WarmupInputData::File(file)
+    } else if random_data {
+        WarmupInputData::Random
+    } else {
+        WarmupInputData::Zero
+    };
+
+    Ok((
+        key,
+        WarmupInputSpec {
+            data_type,
+            dims,
+            data,
+        },
+    ))
 }
 
 pub(crate) fn parse_bool_param(key: &str, raw: &str) -> Result<bool, InferError> {
@@ -711,5 +903,84 @@ mod tests {
         let cfg = parse_model_config_pbtxt(raw, true).unwrap();
         assert_eq!(cfg.backend, "onnxruntime_onnx");
         assert_eq!(cfg.default_model_filename, "model.onnx");
+    }
+
+    #[test]
+    fn parse_triton_model_warmup_zero_random_and_file() {
+        let raw = r#"
+        name: "resnet50"
+        platform: "onnxruntime_onnx"
+        max_batch_size: 8
+        input [ { name: "input", data_type: TYPE_FP32, dims: [ 3, 224, 224 ] } ]
+        output [ { name: "output", data_type: TYPE_FP32, dims: [ 2048 ] } ]
+        model_warmup [
+          {
+            name: "bs1_zero"
+            batch_size: 1
+            count: 2
+            inputs {
+              key: "input"
+              value: {
+                data_type: TYPE_FP32
+                dims: [ 3, 224, 224 ]
+                zero_data: true
+              }
+            }
+          },
+          {
+            name: "bs8_random"
+            batch_size: 8
+            inputs {
+              key: "input"
+              value: {
+                data_type: TYPE_FP32
+                dims: [ 3, 224, 224 ]
+                random_data: true
+              }
+            }
+          }
+        ]
+        model_warmup {
+          name: "bs1_file"
+          batch_size: 1
+          inputs {
+            key: "input"
+            value: {
+              data_type: TYPE_FP32
+              dims: [ 3, 224, 224 ]
+              input_data_file: "sample.bin"
+            }
+          }
+        }
+        "#;
+
+        let cfg = parse_model_config_pbtxt(raw, true).unwrap();
+        assert_eq!(cfg.model_warmup.len(), 3);
+        assert_eq!(cfg.model_warmup[0].name, "bs1_zero");
+        assert_eq!(cfg.model_warmup[0].batch_size, 1);
+        assert_eq!(cfg.model_warmup[0].count, 2);
+        assert_eq!(cfg.model_warmup[0].inputs["input"].data, WarmupInputData::Zero);
+        assert_eq!(cfg.model_warmup[1].batch_size, 8);
+        assert_eq!(
+            cfg.model_warmup[1].inputs["input"].data,
+            WarmupInputData::Random
+        );
+        assert_eq!(
+            cfg.model_warmup[2].inputs["input"].data,
+            WarmupInputData::File("sample.bin".into())
+        );
+
+        // 冲突数据源必须显式拒绝
+        let bad = r#"
+        name: "bad"
+        model_warmup {
+          name: "conflict"
+          inputs {
+            key: "input"
+            value: { data_type: TYPE_FP32 dims: [ 1 ] zero_data: true random_data: true }
+          }
+        }
+        "#;
+        assert!(parse_model_config_pbtxt(bad, true).is_err());
     }
 }

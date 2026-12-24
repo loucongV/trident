@@ -10,6 +10,7 @@ pub use dtype::DataType;
 pub use error::InferError;
 pub use metadata::{
     DynamicBatchConfig, InstanceGroupSpec, InstanceKind, ModelLoadOptions, ModelMetadata,
+    ModelWarmupSpec, WarmupInputData, WarmupInputSpec, WarmupPlan, WarmupSample,
 };
 pub use metrics::{AtomicHistogram, MetricsRegistry, ModelGaugeSnapshot, ModelMetrics, ProtocolKind};
 pub use tensor::{

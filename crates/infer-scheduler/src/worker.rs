@@ -6,7 +6,7 @@ use std::time::Instant;
 use crossbeam_channel::{Receiver as CbReceiver, TryRecvError};
 use infer_core::{
     BatchInput, BatchOutput, InferError, ModelInstance, ModelMetadata, ModelMetrics,
-    SubmittedBatch, TensorBuf,
+    SubmittedBatch, TensorBuf, WarmupPlan,
 };
 use tokio::sync::{oneshot, OwnedSemaphorePermit};
 use tracing::{error, info, warn};
@@ -44,6 +44,7 @@ pub fn spawn_instance_worker(
     counters: Arc<BatcherCounters>,
     metrics: Option<Arc<ModelMetrics>>,
     active_workers: Arc<AtomicUsize>,
+    warmup_plan: Arc<WarmupPlan>,
 ) -> Result<JoinHandle<()>, InferError> {
     let thread_name = format!("infer-{}-w{}", model_name, worker_idx);
     let (init_tx, init_rx) = crossbeam_channel::bounded::<Result<(), InferError>>(1);
@@ -60,6 +61,23 @@ pub fn spawn_instance_worker(
                 );
                 let _ = init_tx.send(Err(err));
                 return;
+            }
+
+            // 在向主线程宣告 Ready 之前，按当前实例（及双缓冲全槽位）执行用户配置的预热
+            if !warmup_plan.is_empty() {
+                if let Err(err) =
+                    run_worker_warmup(&model_name, worker_idx, instance.as_mut(), &warmup_plan)
+                {
+                    error!(
+                        model = %model_name,
+                        worker = worker_idx,
+                        error = %err,
+                        "model instance warmup failed"
+                    );
+                    instance.shutdown_on_thread();
+                    let _ = init_tx.send(Err(err));
+                    return;
+                }
             }
 
             active_workers.fetch_add(1, Ordering::AcqRel);
@@ -118,6 +136,83 @@ pub fn spawn_instance_worker(
             )))
         }
     }
+}
+
+/// 逐槽位执行启动预热（保证 `count >= 2` 与双缓冲 `slot 0/1` 的 CUDA Graph / cuDNN 搜索全部热态就绪）
+fn run_worker_warmup(
+    model_name: &str,
+    worker_idx: usize,
+    instance: &mut dyn ModelInstance,
+    plan: &WarmupPlan,
+) -> Result<(), InferError> {
+    let t0 = Instant::now();
+    let slots = instance.pipeline_slots().max(1);
+    let mut total_runs = 0usize;
+
+    for sample in &plan.samples {
+        for _ in 0..sample.count {
+            if slots >= 2 {
+                for slot_id in 0..slots {
+                    let res = instance
+                        .submit_batch(slot_id, &sample.batch)
+                        .and_then(|sub| instance.collect_batch(sub));
+                    if let Err(err) = res {
+                        if plan.strict {
+                            return Err(InferError::Backend {
+                                message: format!(
+                                    "model '{}' warmup '{}' (slot {}) failed: {}",
+                                    model_name, sample.name, slot_id, err
+                                ),
+                                recoverable: false,
+                            });
+                        }
+                        warn!(
+                            model = %model_name,
+                            worker = worker_idx,
+                            warmup = %sample.name,
+                            slot = slot_id,
+                            error = %err,
+                            "auto_warmup sample failed; skipping remaining warmup for this worker"
+                        );
+                        return Ok(());
+                    }
+                    total_runs += 1;
+                }
+            } else if let Err(err) = instance.execute(&sample.batch) {
+                if plan.strict {
+                    return Err(InferError::Backend {
+                        message: format!(
+                            "model '{}' warmup '{}' failed: {}",
+                            model_name, sample.name, err
+                        ),
+                        recoverable: false,
+                    });
+                }
+                warn!(
+                    model = %model_name,
+                    worker = worker_idx,
+                    warmup = %sample.name,
+                    error = %err,
+                    "auto_warmup sample failed; skipping remaining warmup for this worker"
+                );
+                return Ok(());
+            } else {
+                total_runs += 1;
+            }
+        }
+    }
+
+    info!(
+        model = %model_name,
+        worker = worker_idx,
+        samples = plan.samples.len(),
+        runs = total_runs,
+        slots,
+        strict = plan.strict,
+        elapsed_ms = format_args!("{:.2}", t0.elapsed().as_secs_f64() * 1000.0),
+        "model instance warmup completed"
+    );
+    Ok(())
 }
 
 /// 同步单槽位执行循环（用于 Mock 或无双缓冲后端）

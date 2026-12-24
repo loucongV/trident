@@ -1,6 +1,59 @@
 use std::collections::BTreeMap;
 
-use crate::TensorDesc;
+use crate::{BatchInput, DataType, TensorDesc};
+
+/// Triton `model_warmup.inputs` 的样本数据源（封闭枚举）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WarmupInputData {
+    /// 全零字节填充
+    Zero,
+    /// 确定性有限伪随机数据（浮点落在 `[-0.5, 0.5]`，避免随机字节产生 NaN/Inf）
+    Random,
+    /// 从 `<model_dir>/warmup/<filename>` 读取原始小端字节文件
+    File(String),
+}
+
+/// 单输入张量的预热规格
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarmupInputSpec {
+    pub data_type: DataType,
+    pub dims: Vec<i64>,
+    pub data: WarmupInputData,
+}
+
+/// 对齐 Triton `ModelWarmup` 的单条预热配置
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelWarmupSpec {
+    pub name: String,
+    /// `max_batch_size > 0` 时为 `1..=max_batch_size`；`max_batch_size == 0` 时为 `0` 或 `1`
+    pub batch_size: usize,
+    /// 每实例重复执行次数（默认 `1`）
+    pub count: usize,
+    pub inputs: BTreeMap<String, WarmupInputSpec>,
+}
+
+/// 已物化的可执行预热批次（所有 Worker 线程只读共享，避免重复读盘或构造字节）
+#[derive(Debug)]
+pub struct WarmupSample {
+    pub name: String,
+    pub count: usize,
+    pub batch: BatchInput,
+}
+
+/// 传给 `ModelDispatcher` 的预热执行计划
+#[derive(Debug, Default)]
+pub struct WarmupPlan {
+    /// `true`（显式 `model_warmup`）：任一预热样本失败直接拒绝模型就绪；
+    /// `false`（可选 `auto_warmup`）：失败仅打 `WARN` 日志不阻断启动
+    pub strict: bool,
+    pub samples: Vec<WarmupSample>,
+}
+
+impl WarmupPlan {
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+}
 
 /// 动态攒批调度参数
 #[derive(Debug, Clone, PartialEq, Eq)]

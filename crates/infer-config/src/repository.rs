@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use infer_core::{InferError, InstanceGroupSpec, InstanceKind, ModelLoadOptions};
+use infer_core::{
+    InferError, InstanceGroupSpec, InstanceKind, ModelLoadOptions, ModelWarmupSpec,
+};
 
 use crate::pbtxt::{parse_bool_param, parse_model_config_pbtxt, ParsedModelConfig};
 
@@ -28,7 +30,9 @@ pub struct ModelVersionEntry {
 pub struct DiscoveredModel {
     pub name: String,
     pub backend: String,
+    pub model_dir: PathBuf,
     pub versions: Vec<ModelVersionEntry>,
+    pub model_warmup: Vec<ModelWarmupSpec>,
     pub load_options: ModelLoadOptions,
 }
 
@@ -211,6 +215,44 @@ fn validate_and_build_model(
         None => true,
     };
 
+    // 提前校验可选预热参数合法性（默认关闭，完全由用户选择）
+    if let Some(raw) = parsed.parameters.get("auto_warmup") {
+        let _ = parse_bool_param("auto_warmup", raw)?;
+    }
+    if let Some(raw) = parsed.parameters.get("warmup_batch_sizes") {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let bs = part.parse::<usize>().map_err(|e| {
+                InferError::InvalidConfig(format!(
+                    "model '{}' invalid warmup_batch_sizes entry '{}': {}",
+                    model_name, part, e
+                ))
+            })?;
+            if bs == 0 || (parsed.max_batch_size > 0 && bs > parsed.max_batch_size) {
+                return Err(InferError::InvalidConfig(format!(
+                    "model '{}' warmup_batch_sizes entry {} out of range (max_batch_size={})",
+                    model_name, bs, parsed.max_batch_size
+                )));
+            }
+        }
+    }
+
+    // 校验显式 model_warmup 的 batch_size 范围
+    for w in &parsed.model_warmup {
+        if parsed.max_batch_size == 0 {
+            if w.batch_size > 1 {
+                return Err(InferError::InvalidConfig(format!(
+                    "model '{}' model_warmup '{}' batch_size {} must be 0 or 1 when max_batch_size=0",
+                    model_name, w.name, w.batch_size
+                )));
+            }
+        } else if w.batch_size > parsed.max_batch_size {
+            return Err(InferError::InvalidConfig(format!(
+                "model '{}' model_warmup '{}' batch_size {} exceeds max_batch_size {}",
+                model_name, w.name, w.batch_size, parsed.max_batch_size
+            )));
+        }
+    }
+
     let versions = discover_versions(
         &model_name,
         model_dir,
@@ -247,7 +289,9 @@ fn validate_and_build_model(
     Ok(DiscoveredModel {
         name: model_name,
         backend: parsed.backend,
+        model_dir: model_dir.to_path_buf(),
         versions,
+        model_warmup: parsed.model_warmup,
         load_options,
     })
 }

@@ -132,6 +132,9 @@ CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 | `input` / `output` | Ascend 可选，Mock 必填 | — | 声明 `name`、`data_type`（`TYPE_FP32`/`TYPE_FP16`/`TYPE_UINT8`/`TYPE_INT8`/`TYPE_INT16`/`TYPE_INT32`/`TYPE_INT64`/`TYPE_FP64`/`TYPE_BOOL`）、`dims` |
 | `dynamic_batching` | 否 | 关闭 | 仅 `max_batch_size >= 1` 时允许开启；包含 `preferred_batch_size` 与 `max_queue_delay_microseconds` |
 | `instance_group` | 否 | `count=1, gpus=[0]` | `kind`（`KIND_GPU`/`KIND_CPU`/`KIND_AUTO`）、`count`（每卡实例数）、`gpus`（逻辑设备 ID 列表） |
+| `model_warmup` | 否 | 关闭 | 兼容 Triton 标准 `model_warmup` 块（`name`/`batch_size`/`count`/`inputs`，支持 `zero_data`/`random_data`/`input_data_file`），在 `/v2/health/ready` 变绿前逐实例、逐双缓冲槽位执行预热 |
+| `parameters["auto_warmup"]` | 否 | `"false"` | 可选快捷预热开关（默认关闭，与 Triton 一致）；显式设为 `"true"` 且未写 `model_warmup` 时，自动按精选档位（`{1} ∪ preferred_batch_size` 或昇腾动态档位）全零预热，遇 `-1` 动态维度自动安全跳过 |
+| `parameters["warmup_batch_sizes"]` | 否 | — | 配合 `auto_warmup: "true"` 显式指定预热 batch 档位列表（如 `"1,2,4,8"`） |
 | `parameters["max_queue_size"]` | 否 | `"64"` | 单模型有界排队队列容量，满队立刻返回 `RESOURCE_EXHAUSTED`（HTTP 429） |
 | `parameters["default_timeout_ms"]` | 否 | `"30000"` | 客户端未传 `grpc-timeout` 时的默认超时（毫秒） |
 | `parameters["share_weights"]` | 否 | `"true"` | 同卡多实例是否共享一份只读权重显存；极少数驱动/模型异常时可设为 `"false"` 回退独立显存 |
@@ -292,6 +295,26 @@ instance_group [
 # 切换国产卡仅需改 execution_provider（如 "rocm" / "migraphx" / "cann" / "custom:MACAExecutionProvider"）
 parameters: { key: "execution_provider", value: { string_value: "cuda" } }
 parameters: { key: "ort_opt_level", value: { string_value: "all" } }
+
+# 可选：兼容 Triton 标准 model_warmup（在 /v2/health/ready 变绿前消除首包 cuDNN 搜索与 CUDA Graph 捕获抖动）
+model_warmup [
+  {
+    name: "warmup_bs1"
+    batch_size: 1
+    inputs {
+      key: "input"
+      value: { data_type: TYPE_FP32 dims: [ 3, 224, 224 ] zero_data: true }
+    }
+  },
+  {
+    name: "warmup_bs8"
+    batch_size: 8
+    inputs {
+      key: "input"
+      value: { data_type: TYPE_FP32 dims: [ 3, 224, 224 ] zero_data: true }
+    }
+  }
+]
 ```
 
 > 可通过环境变量 `TRIDENT_ORT_LIB_PATH` 指定 `libonnxruntime.so` 路径（未设置时默认按 `LD_LIBRARY_PATH` 加载 `libonnxruntime.so`），并使用 `trident-probe-ort /models/feature_extract_onnx/1/model.onnx cuda 0` 上线前体检。

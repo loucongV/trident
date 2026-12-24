@@ -5,9 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
 infer-config.workspace = true
 infer-core.workspace = true
 infer-scheduler.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
