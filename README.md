@@ -70,7 +70,14 @@ ldd target/release/trident
 ### 2. 构建并推送双架构生产镜像（ARM64 + x86_64，官方 CANN 9.0.0）
 
 ```bash
-# 构建并推送双架构镜像至镜像仓库（默认华为官方 CANN 9.0.0 openEuler 24.03 底座）
+# 构建并推送精简版昇腾双架构生产镜像（多阶段裁剪官方 CANN 9.0.0 底座，推荐生产使用）
+TARGET=ascend-slim \
+IMAGE_REPO=ghcr.io/loucongv/trident \
+TAG=0.2.0-cann9.0.0-slim \
+PUSH=true \
+./scripts/build-multiarch.sh
+
+# 构建并推送全量官方 CANN 9.0.0 双架构镜像（保留 Python/ATC/Profiler 等完整工具链）
 IMAGE_REPO=ghcr.io/loucongv/trident \
 TAG=0.1.0-cann9.0.0 \
 PUSH=true \

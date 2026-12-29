@@ -13,7 +13,11 @@ set -euo pipefail
 #      PUSH=true \
 #      ./scripts/build-multiarch.sh
 #
-#   3. 仅构建轻量无 CANN 开发联调镜像（slim）：
+#   3. 构建精简版昇腾 CANN 生产镜像（多阶段裁剪官方底座，~730 MB / 压缩 ~322 MB，推荐生产使用）：
+#      TARGET=ascend-slim TAG=0.2.0-cann9.0.0-slim PUSH=true IMAGE_REPO=ghcr.io/loucongv/trident \
+#      ./scripts/build-multiarch.sh
+#
+#   4. 仅构建轻量无 CANN 开发联调镜像（slim）：
 #      TARGET=slim TAG=0.1.0-slim PUSH=true IMAGE_REPO=ghcr.io/loucongv/trident \
 #      ./scripts/build-multiarch.sh
 

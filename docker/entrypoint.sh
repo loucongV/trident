@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 
 # 自动加载容器内官方 CANN 9.0.0 / 8.x / Toolkit / NNRT 环境脚本（兼容 x86_64 与 aarch64）

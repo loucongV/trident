@@ -6,8 +6,9 @@
 # - Runtime 阶段零 RUN 指令（COPY --chmod=755），无 QEMU 环境下也可直接出 linux/amd64 + linux/arm64 双架构镜像；
 # - infer-backend-ascend 采用运行期 dlopen("libascendcl.so") 懒加载，编译期零 CANN 依赖；
 # - Builder 基于 Debian 11 (glibc 2.31)，产物向前兼容 openEuler 24.03 / Ubuntu 22.04 / 麒麟 V10；
-# - 提供三个构建目标：
-#     --target ascend (默认): 基于华为官方 CANN 9.0.0 310P 双架构镜像
+# - 提供四个构建目标：
+#     --target ascend (默认): 基于华为官方 CANN 9.0.0 310P 全量双架构镜像（~12 GB）
+#     --target ascend-slim  : 多阶段裁剪官方 CANN 运行时镜像（~730 MB / 压缩 ~322 MB，推荐生产使用）
 #     --target trt          : 基于 NVIDIA TensorRT 镜像（含 libtrident_trt_shim.so 双 Stream + CUDA Graph）
 #     --target slim         : 极简无 NPU/GPU 镜像（~35MB，用于 Mock 开发联调或挂载宿主机驱动）
 
@@ -128,7 +129,42 @@ ENV TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
 EXPOSE 8000 8001
 ENTRYPOINT ["/usr/local/bin/trident-entrypoint.sh"]
 
-# ==================== Stage 2c: 官方 CANN 9.0.0 昇腾生产镜像（默认） ====================
+# ==================== Stage 2c: 多阶段裁剪 CANN 运行时精简镜像（~730 MB，推荐生产） ====================
+FROM ${CANN_BASE_IMAGE} AS cann-base
+
+# 在宿主机原生架构下裁剪目标架构的 CANN 运行时，无需 QEMU 即可构建双架构精简镜像
+FROM --platform=$BUILDPLATFORM ${SLIM_BASE_IMAGE} AS cann-pruner
+ARG TARGETARCH
+COPY docker/prune-cann.sh /tmp/prune-cann.sh
+RUN --mount=type=bind,from=cann-base,source=/usr/local/Ascend,target=/src-ascend \
+    --mount=type=bind,from=cann-base,source=/etc/Ascend,target=/src-etc-ascend \
+    bash /tmp/prune-cann.sh /src-ascend /src-etc-ascend /out "${TARGETARCH}"
+
+FROM ${SLIM_BASE_IMAGE} AS ascend-slim
+WORKDIR /app
+
+COPY --from=cann-pruner /out/usr/local/Ascend /usr/local/Ascend
+COPY --from=cann-pruner /out/etc/Ascend /etc/Ascend
+COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
+COPY --from=builder /usr/local/bin/trident-probe-om /usr/local/bin/trident-probe-om
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
+
+# 预置标准 CANN 运行时环境变量，确保直接 exec trident-probe-om 无需手动 source set_env.sh
+ENV ASCEND_HOME_PATH=/usr/local/Ascend/cann \
+    ASCEND_TOOLKIT_HOME=/usr/local/Ascend/cann \
+    ASCEND_OPP_PATH=/usr/local/Ascend/cann/opp \
+    ASCEND_AICPU_PATH=/usr/local/Ascend/cann \
+    LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/cann/lib64:/usr/local/Ascend/cann/lib64/plugin/nnengine:/usr/local/Ascend/cann/runtime/lib64:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/x86_64 \
+    TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
+    TRIDENT_GRPC_ADDR=0.0.0.0:8001 \
+    TRIDENT_MODEL_REPOSITORY=/models \
+    TRIDENT_RELOAD_STRATEGY=drain-then-load \
+    RUST_LOG=info
+
+EXPOSE 8000 8001
+ENTRYPOINT ["/usr/local/bin/trident-entrypoint.sh"]
+
+# ==================== Stage 2d: 官方 CANN 9.0.0 全量昇腾镜像（默认） ====================
 FROM ${CANN_BASE_IMAGE} AS ascend
 WORKDIR /app
 

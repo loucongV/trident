@@ -72,23 +72,30 @@ docker buildx imagetools inspect ghcr.io/loucongv/trident:0.1.0-cann9.0.0
 ### 2.2 常用构建变体
 
 ```bash
-# 1. 仅本地构建当前主机架构（自动 --load 到本地 Docker，适合快速测试）
+# 1. 构建精简版昇腾双架构生产镜像（多阶段裁剪官方 CANN 9.0.0，去除编译器/Python/仿真器/离线算子核，保留完整 .om 推理与 AICPU/Tiling 运行时）
+TARGET=ascend-slim \
+IMAGE_REPO=ghcr.io/loucongv/trident \
+TAG=0.2.0-cann9.0.0-slim \
+PUSH=true \
 ./scripts/build-multiarch.sh
 
-# 2. 构建极简无 CANN 镜像（~33 MB，用于 Mock 联调、CI 或挂载宿主机 CANN）
+# 2. 仅本地构建当前主机架构（自动 --load 到本地 Docker，适合快速测试）
+./scripts/build-multiarch.sh
+
+# 3. 构建极简无 CANN 镜像（~33 MB，用于 Mock 联调、CI 或挂载宿主机 CANN）
 TARGET=slim \
 IMAGE_REPO=ghcr.io/loucongv/trident \
 TAG=0.1.0-slim \
 PUSH=true \
 ./scripts/build-multiarch.sh
 
-# 3. 切换为 Ubuntu 22.04 官方 CANN 9.0.0 底座
+# 4. 切换为 Ubuntu 22.04 官方 CANN 9.0.0 底座
 CANN_BASE_IMAGE=swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-310p-ubuntu22.04-py3.11 \
 TAG=0.1.0-cann9.0.0-ubuntu22.04 \
 PUSH=true \
 ./scripts/build-multiarch.sh
 
-# 4. 内网环境指定国内 Cargo 镜像源
+# 5. 内网环境指定国内 Cargo 镜像源
 CARGO_MIRROR_URL=https://rsproxy.cn/index/ \
 ./scripts/build-multiarch.sh
 ```
