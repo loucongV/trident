@@ -149,12 +149,14 @@ COPY --from=builder /usr/local/bin/trident /usr/local/bin/trident
 COPY --from=builder /usr/local/bin/trident-probe-om /usr/local/bin/trident-probe-om
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/trident-entrypoint.sh
 
-# 预置标准 CANN 运行时环境变量，确保直接 exec trident-probe-om 无需手动 source set_env.sh
+# 预置标准 CANN 运行时环境变量，确保直接 exec trident-probe-om 无需手动 source set_env.sh；
+# 同时保留 /usr/local/Ascend/ascend-toolkit/latest/lib64（不匹配 set_env.sh 内部 ^/usr/local/Ascend/cann[/_-] 清理正则），
+# 防止 HAMi hami-core 注入 /etc/ld.so.preload（依赖 libruntime.so）时在 set_env.sh 执行期间崩溃。
 ENV ASCEND_HOME_PATH=/usr/local/Ascend/cann \
     ASCEND_TOOLKIT_HOME=/usr/local/Ascend/cann \
     ASCEND_OPP_PATH=/usr/local/Ascend/cann/opp \
     ASCEND_AICPU_PATH=/usr/local/Ascend/cann \
-    LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/cann/lib64:/usr/local/Ascend/cann/lib64/plugin/nnengine:/usr/local/Ascend/cann/runtime/lib64:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/x86_64 \
+    LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/cann/lib64:/usr/local/Ascend/cann/lib64/plugin/nnengine:/usr/local/Ascend/cann/runtime/lib64:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/x86_64 \
     TRIDENT_HTTP_ADDR=0.0.0.0:8000 \
     TRIDENT_GRPC_ADDR=0.0.0.0:8001 \
     TRIDENT_MODEL_REPOSITORY=/models \
